@@ -7,10 +7,17 @@ por um banco em memória compatível com a interface psycopg2 para a tabela `use
 from __future__ import annotations
 
 from contextlib import contextmanager
+from datetime import datetime, timedelta, timezone
+from email import message_from_string
+from email.header import decode_header
+import hashlib
+import re
+from unittest.mock import MagicMock, patch
 
 import pytest
 from fastapi.testclient import TestClient
 
+from api.app.auth import hash_password
 from tests.conftest import FakeUsersDB
 
 
@@ -21,7 +28,11 @@ from tests.conftest import FakeUsersDB
 def test_register_creates_pending_user_with_hashed_password(client: TestClient, fake_db: FakeUsersDB):
     resp = client.post(
         "/api/auth/register",
-        json={"email": "Novo.Usuario@Exemplo.com", "password": "senha-segura-123"},
+        json={
+            "email": "Novo.Usuario@Exemplo.com",
+            "password": "senha-segura-123",
+            "password_confirmation": "senha-segura-123",
+        },
     )
 
     assert resp.status_code == 201
@@ -39,13 +50,21 @@ def test_register_creates_pending_user_with_hashed_password(client: TestClient, 
 def test_register_rejects_duplicate_email_case_insensitive(client: TestClient):
     first = client.post(
         "/api/auth/register",
-        json={"email": "pesquisador@gov.br", "password": "senha-segura-123"},
+        json={
+            "email": "pesquisador@gov.br",
+            "password": "senha-segura-123",
+            "password_confirmation": "senha-segura-123",
+        },
     )
     assert first.status_code == 201
 
     duplicate = client.post(
         "/api/auth/register",
-        json={"email": "PESQUISADOR@gov.br", "password": "outra-senha-456"},
+        json={
+            "email": "PESQUISADOR@gov.br",
+            "password": "outra-senha-456",
+            "password_confirmation": "outra-senha-456",
+        },
     )
     assert duplicate.status_code == 409
     assert "cadastrado" in duplicate.json()["detail"].lower()
@@ -54,7 +73,11 @@ def test_register_rejects_duplicate_email_case_insensitive(client: TestClient):
 def test_register_rejects_invalid_email(client: TestClient):
     resp = client.post(
         "/api/auth/register",
-        json={"email": "nao-e-um-email", "password": "senha-segura-123"},
+        json={
+            "email": "nao-e-um-email",
+            "password": "senha-segura-123",
+            "password_confirmation": "senha-segura-123",
+        },
     )
     assert resp.status_code == 422
 
@@ -62,9 +85,47 @@ def test_register_rejects_invalid_email(client: TestClient):
 def test_register_rejects_short_password(client: TestClient):
     resp = client.post(
         "/api/auth/register",
-        json={"email": "valido@exemplo.com", "password": "123"},
+        json={
+            "email": "valido@exemplo.com",
+            "password": "123",
+            "password_confirmation": "123",
+        },
     )
     assert resp.status_code == 422
+
+
+def test_register_rejects_password_exceeding_72_utf8_bytes(client: TestClient):
+    long_password = "á" * 37  # 37 chars, 74 UTF-8 bytes
+    resp = client.post(
+        "/api/auth/register",
+        json={
+            "email": "bytes@exemplo.com",
+            "password": long_password,
+            "password_confirmation": long_password,
+        },
+    )
+    assert resp.status_code == 422
+
+
+def test_register_rejects_missing_password_confirmation(client: TestClient):
+    resp = client.post(
+        "/api/auth/register",
+        json={"email": "semconfirmacao@exemplo.com", "password": "senha-segura-123"},
+    )
+    assert resp.status_code == 422
+
+
+def test_register_rejects_mismatched_password_confirmation(client: TestClient):
+    resp = client.post(
+        "/api/auth/register",
+        json={
+            "email": "divergente@exemplo.com",
+            "password": "senha-segura-123",
+            "password_confirmation": "outra-senha-456",
+        },
+    )
+    assert resp.status_code == 422
+    assert any("coincidem" in err.get("msg", "").lower() for err in resp.json()["detail"])
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -74,7 +135,11 @@ def test_register_rejects_short_password(client: TestClient):
 def test_login_blocks_pending_user_with_clear_message(client: TestClient):
     reg = client.post(
         "/api/auth/register",
-        json={"email": "pendente@exemplo.com", "password": "senha-segura-123"},
+        json={
+            "email": "pendente@exemplo.com",
+            "password": "senha-segura-123",
+            "password_confirmation": "senha-segura-123",
+        },
     )
     assert reg.status_code == 201
 
@@ -102,7 +167,11 @@ def test_login_blocks_rejected_and_disabled_users(
 ):
     reg = client.post(
         "/api/auth/register",
-        json={"email": f"{user_status}@exemplo.com", "password": "senha-segura-123"},
+        json={
+            "email": f"{user_status}@exemplo.com",
+            "password": "senha-segura-123",
+            "password_confirmation": "senha-segura-123",
+        },
     )
     assert reg.status_code == 201
     fake_db.by_email[f"{user_status}@exemplo.com"]["status"] = user_status
@@ -119,7 +188,11 @@ def test_login_blocks_rejected_and_disabled_users(
 def test_login_rejects_wrong_password_even_for_pending_user(client: TestClient):
     client.post(
         "/api/auth/register",
-        json={"email": "sigilo@exemplo.com", "password": "senha-segura-123"},
+        json={
+            "email": "sigilo@exemplo.com",
+            "password": "senha-segura-123",
+            "password_confirmation": "senha-segura-123",
+        },
     )
     resp = client.post(
         "/api/auth/login",
@@ -132,7 +205,11 @@ def test_login_rejects_wrong_password_even_for_pending_user(client: TestClient):
 def test_login_active_user_sets_httponly_jwt_cookie(client: TestClient, fake_db: FakeUsersDB):
     client.post(
         "/api/auth/register",
-        json={"email": "Ativo@Exemplo.com", "password": "senha-segura-123"},
+        json={
+            "email": "Ativo@Exemplo.com",
+            "password": "senha-segura-123",
+            "password_confirmation": "senha-segura-123",
+        },
     )
     fake_db.by_email["ativo@exemplo.com"]["status"] = "active"
 
@@ -167,7 +244,11 @@ def test_me_returns_authenticated_user_after_login_and_clears_on_logout(
 ):
     client.post(
         "/api/auth/register",
-        json={"email": "sessao@exemplo.com", "password": "senha-segura-123"},
+        json={
+            "email": "sessao@exemplo.com",
+            "password": "senha-segura-123",
+            "password_confirmation": "senha-segura-123",
+        },
     )
     fake_db.by_email["sessao@exemplo.com"]["status"] = "active"
 
@@ -200,7 +281,11 @@ def test_me_rejects_tampered_cookie(client: TestClient):
 def test_me_rejects_user_disabled_after_login(client: TestClient, fake_db: FakeUsersDB):
     client.post(
         "/api/auth/register",
-        json={"email": "revogado@exemplo.com", "password": "senha-segura-123"},
+        json={
+            "email": "revogado@exemplo.com",
+            "password": "senha-segura-123",
+            "password_confirmation": "senha-segura-123",
+        },
     )
     fake_db.by_email["revogado@exemplo.com"]["status"] = "active"
 
@@ -278,5 +363,203 @@ def test_startup_admin_bootstrap_is_idempotent(
             )
             assert resp.status_code == 200
             assert resp.json()["role"] == "admin"
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Slice 5: Solicitação de recuperação de senha (POST /api/auth/forgot-password)
+# ─────────────────────────────────────────────────────────────────────────────
+
+def _decode_reset_email(smtp_mock: MagicMock) -> tuple[str, list[str], str, str]:
+    server = smtp_mock.return_value.__enter__.return_value
+    assert server.sendmail.call_count == 1
+    sender, recipients, raw_message = server.sendmail.call_args.args
+    msg = message_from_string(raw_message)
+    parts = decode_header(msg["Subject"])
+    subject = "".join(
+        chunk.decode(charset or "utf-8") if isinstance(chunk, bytes) else chunk
+        for chunk, charset in parts
+    )
+    payload = msg.get_payload(decode=True)
+    body = payload.decode("utf-8") if isinstance(payload, bytes) else str(payload)
+    return sender, recipients, subject, body
+
+
+@pytest.mark.parametrize(
+    ("role", "user_status"),
+    [
+        ("user", "active"),
+        ("user", "pending"),
+        ("admin", "active"),
+    ],
+)
+def test_forgot_password_sends_reset_link_and_stores_sha256_hash_for_eligible_users(
+    client: TestClient,
+    fake_db: FakeUsersDB,
+    role: str,
+    user_status: str,
+):
+    email = f"{role}.{user_status}@gov.br"
+    user = fake_db.add_user(
+        email=email,
+        password_hash=hash_password("senha-segura-123"),
+        role=role,
+        status=user_status,
+    )
+
+    with patch("smtplib.SMTP") as smtp_mock:
+        resp = client.post("/api/auth/forgot-password", json={"email": email.upper()})
+
+    assert resp.status_code == 200
+    assert "se este e-mail estiver cadastrado" in resp.json()["message"].lower()
+
+    sender, recipients, subject, body = _decode_reset_email(smtp_mock)
+    assert sender == "noreply@govoportunidades.test"
+    assert recipients == [email]
+    assert "senha" in subject.lower()
+
+    match = re.search(
+        r"https://painel\.govoportunidades\.test/redefinir-senha\?token=([A-Za-z0-9_\-]+)",
+        body,
+    )
+    assert match is not None
+    raw_token = match.group(1)
+    assert len(raw_token) >= 32
+
+    assert len(fake_db.password_reset_tokens) == 1
+    stored = fake_db.password_reset_tokens[0]
+    assert stored["user_id"] == user["id"]
+    assert stored["token_hash"] != raw_token
+    assert stored["token_hash"] == hashlib.sha256(raw_token.encode("utf-8")).hexdigest()
+    assert stored["used_at"] is None
+
+    ttl = stored["expires_at"] - stored["created_at"]
+    assert timedelta(minutes=59) <= ttl <= timedelta(minutes=61)
+    assert fake_db.by_email[email]["status"] == user_status
+
+
+@pytest.mark.parametrize("ineligible_status", ["rejected", "disabled", None])
+def test_forgot_password_returns_generic_200_without_token_or_email_for_ineligible_or_unknown(
+    client: TestClient,
+    fake_db: FakeUsersDB,
+    ineligible_status: str | None,
+):
+    email = "bloqueado@gov.br" if ineligible_status else "inexistente@gov.br"
+    if ineligible_status is not None:
+        fake_db.add_user(
+            email=email,
+            password_hash=hash_password("senha-segura-123"),
+            role="user",
+            status=ineligible_status,
+        )
+
+    with patch("smtplib.SMTP") as smtp_mock:
+        resp = client.post("/api/auth/forgot-password", json={"email": email})
+
+    assert resp.status_code == 200
+    assert "se este e-mail estiver cadastrado" in resp.json()["message"].lower()
+    assert fake_db.password_reset_tokens == []
+    smtp_mock.assert_not_called()
+
+
+def test_forgot_password_respects_60s_cooldown_and_returns_generic_200(
+    client: TestClient,
+    fake_db: FakeUsersDB,
+):
+    fake_db.add_user(
+        email="cooldown@gov.br",
+        password_hash=hash_password("senha-segura-123"),
+        role="user",
+        status="active",
+    )
+
+    with patch("smtplib.SMTP") as first_smtp:
+        first_resp = client.post("/api/auth/forgot-password", json={"email": "cooldown@gov.br"})
+    assert first_resp.status_code == 200
+    assert len(fake_db.password_reset_tokens) == 1
+    assert first_smtp.return_value.__enter__.return_value.sendmail.call_count == 1
+
+    with patch("smtplib.SMTP") as second_smtp:
+        second_resp = client.post("/api/auth/forgot-password", json={"email": "cooldown@gov.br"})
+    assert second_resp.status_code == 200
+    assert second_resp.json()["message"] == first_resp.json()["message"]
+    assert len(fake_db.password_reset_tokens) == 1
+    second_smtp.assert_not_called()
+
+
+def test_forgot_password_after_cooldown_invalidates_previous_open_tokens(
+    client: TestClient,
+    fake_db: FakeUsersDB,
+):
+    user = fake_db.add_user(
+        email="reemissao@gov.br",
+        password_hash=hash_password("senha-segura-123"),
+        role="user",
+        status="active",
+    )
+    old_created = datetime.now(timezone.utc) - timedelta(seconds=90)
+    old_token = fake_db.add_password_reset_token(
+        user_id=user["id"],
+        token_hash=hashlib.sha256(b"token-antigo").hexdigest(),
+        expires_at=old_created + timedelta(hours=1),
+        created_at=old_created,
+    )
+
+    with patch("smtplib.SMTP") as smtp_mock:
+        resp = client.post("/api/auth/forgot-password", json={"email": "reemissao@gov.br"})
+
+    assert resp.status_code == 200
+    assert smtp_mock.return_value.__enter__.return_value.sendmail.call_count == 1
+    assert len(fake_db.password_reset_tokens) == 2
+    assert old_token["used_at"] is not None
+
+    newest = fake_db.password_reset_tokens[-1]
+    assert newest["used_at"] is None
+    assert newest["token_hash"] != old_token["token_hash"]
+
+
+def test_forgot_password_returns_503_and_invalidates_new_token_when_smtp_fails(
+    client: TestClient,
+    fake_db: FakeUsersDB,
+):
+    fake_db.add_user(
+        email="falhasmtp@gov.br",
+        password_hash=hash_password("senha-segura-123"),
+        role="user",
+        status="active",
+    )
+
+    with patch("smtplib.SMTP", side_effect=OSError("SMTP unreachable")):
+        resp = client.post("/api/auth/forgot-password", json={"email": "falhasmtp@gov.br"})
+
+    assert resp.status_code == 503
+    assert "não foi possível enviar" in resp.json()["detail"].lower()
+    assert fake_db.password_reset_tokens == []
+
+
+def test_forgot_password_returns_503_and_invalidates_new_token_when_smtp_unconfigured(
+    client: TestClient,
+    fake_db: FakeUsersDB,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    monkeypatch.setenv("SCRAPY_MAIL_USER", "")
+    monkeypatch.setenv("SCRAPY_MAIL_PASS", "")
+    fake_db.add_user(
+        email="semsmtp@gov.br",
+        password_hash=hash_password("senha-segura-123"),
+        role="user",
+        status="pending",
+    )
+
+    resp = client.post("/api/auth/forgot-password", json={"email": "semsmtp@gov.br"})
+
+    assert resp.status_code == 503
+    assert "não foi possível enviar" in resp.json()["detail"].lower()
+    assert fake_db.password_reset_tokens == []
+
+
+def test_forgot_password_rejects_invalid_email_format(client: TestClient):
+    resp = client.post("/api/auth/forgot-password", json={"email": "email-invalido"})
+    assert resp.status_code == 422
+
 
 

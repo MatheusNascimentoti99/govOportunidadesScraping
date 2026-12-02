@@ -3,21 +3,29 @@ auth_routes.py – Endpoints de cadastro de Usuário e autenticação em cookie 
 """
 from __future__ import annotations
 
+from datetime import datetime, timedelta, timezone
+
 from fastapi import APIRouter, Depends, HTTPException, Response, status
 
 from .auth import (
     AuthenticatedUser,
+    PASSWORD_RESET_COOLDOWN_SECONDS,
+    PASSWORD_RESET_TOKEN_TTL_SECONDS,
     clear_auth_cookie,
     create_access_token,
+    generate_password_reset_token,
     get_current_user,
     hash_password,
     normalize_email,
     set_auth_cookie,
     verify_password,
 )
+from .email_service import EmailDeliveryError, send_password_reset_email
 from .models import get_db
 from .schemas import (
     ErrorResponse,
+    ForgotPasswordRequest,
+    ForgotPasswordResponse,
     LoginRequest,
     LogoutResponse,
     RegisterRequest,
@@ -32,6 +40,11 @@ _BLOCKED_STATUS_MESSAGES: dict[str, str] = {
     "rejected": "Seu cadastro foi recusado por um Admin.",
     "disabled": "Seu acesso foi desativado por um Admin.",
 }
+
+_PASSWORD_RESET_ELIGIBLE_STATUSES = {"active", "pending"}
+_FORGOT_PASSWORD_GENERIC_MESSAGE = (
+    "Se este e-mail estiver cadastrado, enviaremos as instruções de recuperação de senha."
+)
 
 
 @auth_router.post(
@@ -159,3 +172,111 @@ def get_me(current_user: AuthenticatedUser = Depends(get_current_user)):
 def logout_user(response: Response):
     clear_auth_cookie(response)
     return {"message": "Sessão encerrada com sucesso."}
+
+
+@auth_router.post(
+    "/forgot-password",
+    response_model=ForgotPasswordResponse,
+    summary="Solicitar link de recuperação de senha por e-mail",
+    description=(
+        "Emite um link único válido por 1 hora para Usuários `active`, Usuários `pending` "
+        "(mantendo o status pendente) e Admins. Retorna resposta genérica para evitar "
+        "enumeração de e-mails e aplica cooldown de 60 segundos por Usuário no banco."
+    ),
+    responses={
+        200: {
+            "description": "Solicitação processada com resposta genérica.",
+            "model": ForgotPasswordResponse,
+        },
+        422: {"description": "Formato de e-mail inválido."},
+        503: {
+            "description": "Serviço de e-mail ou banco de dados indisponível.",
+            "model": ErrorResponse,
+        },
+    },
+)
+def forgot_password(body: ForgotPasswordRequest, conn=Depends(get_db)):
+    normalized_email = normalize_email(str(body.email))
+
+    with conn.cursor() as cur:
+        cur.execute(
+            """
+            SELECT id, email, role, status
+            FROM users
+            WHERE email = %s
+            LIMIT 1
+            """,
+            (normalized_email,),
+        )
+        row = cur.fetchone()
+
+    if not row:
+        return {"message": _FORGOT_PASSWORD_GENERIC_MESSAGE}
+
+    user_id, user_email, _role, user_status = row
+    if user_status not in _PASSWORD_RESET_ELIGIBLE_STATUSES:
+        return {"message": _FORGOT_PASSWORD_GENERIC_MESSAGE}
+
+    now = datetime.now(timezone.utc)
+    with conn.cursor() as cur:
+        cur.execute(
+            """
+            SELECT created_at
+            FROM password_reset_tokens
+            WHERE user_id = %s
+            ORDER BY created_at DESC
+            LIMIT 1
+            """,
+            (user_id,),
+        )
+        latest_token = cur.fetchone()
+
+    if latest_token and latest_token[0] is not None:
+        last_created_at = latest_token[0]
+        if last_created_at.tzinfo is None:
+            last_created_at = last_created_at.replace(tzinfo=timezone.utc)
+        if (now - last_created_at) < timedelta(seconds=PASSWORD_RESET_COOLDOWN_SECONDS):
+            return {"message": _FORGOT_PASSWORD_GENERIC_MESSAGE}
+
+    raw_token, token_hash = generate_password_reset_token()
+    expires_at = now + timedelta(seconds=PASSWORD_RESET_TOKEN_TTL_SECONDS)
+
+    with conn.cursor() as cur:
+        cur.execute(
+            """
+            INSERT INTO password_reset_tokens (user_id, token_hash, expires_at, created_at)
+            VALUES (%s, %s, %s, %s)
+            RETURNING id
+            """,
+            (user_id, token_hash, expires_at, now),
+        )
+        inserted = cur.fetchone()
+        token_id = inserted[0]
+        conn.commit()
+
+    try:
+        send_password_reset_email(user_email, raw_token)
+    except EmailDeliveryError as exc:
+        with conn.cursor() as cur:
+            cur.execute(
+                "DELETE FROM password_reset_tokens WHERE id = %s",
+                (token_id,),
+            )
+            conn.commit()
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Não foi possível enviar o e-mail de recuperação no momento. Tente novamente em instantes.",
+        ) from exc
+
+    with conn.cursor() as cur:
+        cur.execute(
+            """
+            UPDATE password_reset_tokens
+            SET used_at = %s
+            WHERE user_id = %s AND id <> %s AND used_at IS NULL
+            """,
+            (now, user_id, token_id),
+        )
+        conn.commit()
+
+    return {"message": _FORGOT_PASSWORD_GENERIC_MESSAGE}

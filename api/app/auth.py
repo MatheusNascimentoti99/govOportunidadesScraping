@@ -5,7 +5,9 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
+import hashlib
 import logging
+import secrets
 from typing import Any
 
 import bcrypt
@@ -27,6 +29,8 @@ from .settings import (
 logger = logging.getLogger("uvicorn.error")
 
 BCRYPT_MAX_PASSWORD_BYTES = 72
+PASSWORD_RESET_TOKEN_TTL_SECONDS = 3600
+PASSWORD_RESET_COOLDOWN_SECONDS = 60
 
 
 @dataclass(frozen=True)
@@ -69,6 +73,17 @@ def verify_password(plain_password: str, password_hash: str) -> bool:
         )
     except ValueError:
         return False
+
+
+def hash_password_reset_token(token: str) -> str:
+    """Calcula o hash SHA-256 hexadecimal de um token de recuperação de senha."""
+    return hashlib.sha256(token.encode("utf-8")).hexdigest()
+
+
+def generate_password_reset_token() -> tuple[str, str]:
+    """Gera um token criptográfico URL-safe de uso único e seu hash SHA-256."""
+    raw_token = secrets.token_urlsafe(32)
+    return raw_token, hash_password_reset_token(raw_token)
 
 
 def _require_jwt_secret() -> str:
