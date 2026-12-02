@@ -9,6 +9,7 @@ from __future__ import annotations
 from datetime import datetime, timedelta, timezone
 import json
 import threading
+import time
 from unittest.mock import MagicMock, patch
 
 import httpx
@@ -1324,3 +1325,85 @@ def test_stage2_evaluate_missing_openrouter_key_fails_only_eligible_items_withou
     assert results[2]["decision"] is None
     assert results[2]["justification"] is None
     assert "OPENROUTER_API_KEY" in (results[2]["error"] or "")
+
+
+def test_stage2_evaluate_enforces_serverless_call_timeout_and_batch_deadline(
+    client: TestClient,
+    fake_db: FakeUsersDB,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    from api.app import relevance_evaluation_service
+
+    monkeypatch.setattr(relevance_evaluation_service, "STAGE2_BATCH_TIMEOUT_SECONDS", 0.05)
+
+    user = fake_db.add_user(
+        email="deadline-stage2@gov.br",
+        password_hash=hash_password("senha-segura-123"),
+        role="user",
+        status="approved",
+    )
+    interests = [
+        fake_db.add_interest(
+            user_id=user["id"],
+            title=f"Interesse {idx}",
+            description=f"Descrição {idx}.",
+            triage_terms=["ia"],
+            status="active",
+        )
+        for idx in range(1, 7)
+    ]
+
+    barrier = threading.Barrier(5, timeout=2.0)
+    recorded_timeouts: list[float] = []
+    timeouts_lock = threading.Lock()
+
+    def fake_create(**kwargs):
+        with timeouts_lock:
+            recorded_timeouts.append(kwargs["timeout"])
+        barrier.wait()
+        time.sleep(0.06)
+        return MagicMock(
+            choices=[
+                MagicMock(
+                    message=MagicMock(
+                        content=json.dumps(
+                            {
+                                "decision": "approved",
+                                "justification": "Avaliado na primeira onda.",
+                            }
+                        )
+                    )
+                )
+            ]
+        )
+
+    fake_client = MagicMock()
+    fake_client.chat.completions.create.side_effect = fake_create
+
+    edital_url = "https://oportunidades.sigepe.gov.br/edital/deadline"
+    items = [
+        _valid_stage2_item(
+            interest_id=interest["id"],
+            interest_updated_at=interest["updated_at"].isoformat(),
+        )
+        for interest in interests
+    ]
+
+    with patch("api.app.llm_client.openai.OpenAI", return_value=fake_client):
+        resp = client.post(
+            "/api/internal/relevance-evaluations/evaluate",
+            headers=INTERNAL_HEADERS,
+            json={"edital_url": edital_url, "items": items},
+        )
+
+    assert resp.status_code == 200
+    assert fake_client.chat.completions.create.call_count == 5
+    assert all(0 < t <= relevance_evaluation_service.STAGE2_LLM_TIMEOUT_SECONDS for t in recorded_timeouts)
+
+    results = resp.json()["results"]
+    evaluated = [r for r in results if r["status"] == "evaluated"]
+    failed = [r for r in results if r["status"] == "failed"]
+    assert len(evaluated) == 5
+    assert len(failed) == 1
+    assert "Timeout" in (failed[0]["error"] or "")
+    assert len(fake_db.relevance_evaluations) == 5

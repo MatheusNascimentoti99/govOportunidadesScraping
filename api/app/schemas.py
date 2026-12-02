@@ -14,7 +14,7 @@ Stage2EvaluationStatus = Literal["evaluated", "reused", "skipped_stale", "failed
 MAX_STAGE2_BATCH_SIZE = 10
 
 
-def _normalize_datetime_utc(value: datetime) -> datetime:
+def normalize_datetime_utc(value: datetime) -> datetime:
     if value.tzinfo is None:
         return value.replace(tzinfo=timezone.utc)
     return value.astimezone(timezone.utc)
@@ -234,18 +234,12 @@ class _InterestPayloadBase(BaseModel):
     @field_validator("title")
     @classmethod
     def title_must_not_be_blank(cls, value: str) -> str:
-        trimmed = value.strip()
-        if not trimmed:
-            raise ValueError("O título do Interesse é obrigatório.")
-        return trimmed
+        return _strip_required_text(value, "O título do Interesse é obrigatório.")
 
     @field_validator("description")
     @classmethod
     def description_must_not_be_blank(cls, value: str) -> str:
-        trimmed = value.strip()
-        if not trimmed:
-            raise ValueError("A descrição do Interesse é obrigatória.")
-        return trimmed
+        return _strip_required_text(value, "A descrição do Interesse é obrigatória.")
 
     @field_validator("triage_terms", mode="before")
     @classmethod
@@ -433,7 +427,7 @@ class RelevanceEvaluationCreateItem(BaseModel):
     @field_validator("interest_updated_at")
     @classmethod
     def normalize_interest_updated_at_utc(cls, value: datetime) -> datetime:
-        return _normalize_datetime_utc(value)
+        return normalize_datetime_utc(value)
 
 
 class RelevanceEvaluationBatchRequest(BaseModel):
@@ -490,7 +484,7 @@ class Stage2EvaluationItemRequest(BaseModel):
     @field_validator("interest_updated_at")
     @classmethod
     def normalize_interest_updated_at_utc(cls, value: datetime) -> datetime:
-        return _normalize_datetime_utc(value)
+        return normalize_datetime_utc(value)
 
     @field_validator("matched_terms", mode="before")
     @classmethod
@@ -615,10 +609,7 @@ class ApprovedInterestNotificationItem(BaseModel):
     @field_validator("title")
     @classmethod
     def title_must_not_be_blank(cls, value: str) -> str:
-        trimmed = value.strip()
-        if not trimmed:
-            raise ValueError("O título do Interesse é obrigatório.")
-        return trimmed
+        return _strip_required_text(value, "O título do Interesse é obrigatório.")
 
     @field_validator("justification")
     @classmethod
@@ -659,10 +650,7 @@ class NotificationSendRequest(BaseModel):
     @field_validator("edital_url")
     @classmethod
     def edital_url_must_not_be_blank(cls, value: str) -> str:
-        trimmed = value.strip()
-        if not trimmed:
-            raise ValueError("A URL do Edital é obrigatória.")
-        return trimmed
+        return _strip_required_text(value, "A URL do Edital é obrigatória.")
 
     @field_validator("approved_interests")
     @classmethod

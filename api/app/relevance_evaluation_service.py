@@ -9,6 +9,7 @@ from datetime import datetime
 import json
 import logging
 import re
+import time
 from typing import Any, Iterator
 
 import openai
@@ -24,7 +25,8 @@ from .settings import (
 logger = logging.getLogger("uvicorn.error")
 
 STAGE2_MAX_CONCURRENCY = 5
-STAGE2_LLM_TIMEOUT_SECONDS = 25.0
+STAGE2_LLM_TIMEOUT_SECONDS = 15.0
+STAGE2_BATCH_TIMEOUT_SECONDS = 25.0
 
 _CODE_FENCE_PATTERN = re.compile(r"```(?:json)?\s*(.*?)\s*```", re.DOTALL | re.IGNORECASE)
 
@@ -174,7 +176,21 @@ def _evaluate_candidate_with_client(
     max_text_length: int,
     edital_url: str,
     candidate: Stage2InterestCandidate,
+    deadline: float,
 ) -> Stage2LLMOutcome:
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        logger.error(
+            "Orçamento de tempo do lote esgotado antes de consultar IA na Etapa 2 para Interesse %s e Edital %s.",
+            candidate.interest_id,
+            edital_url,
+        )
+        return Stage2LLMOutcome(
+            interest_id=candidate.interest_id,
+            interest_updated_at=candidate.interest_updated_at,
+            error="Timeout ao consultar o serviço de IA.",
+        )
+
     try:
         resp = client.chat.completions.create(
             model=model,
@@ -182,7 +198,7 @@ def _evaluate_candidate_with_client(
                 {"role": "system", "content": _SYSTEM_PROMPT},
                 {"role": "user", "content": _build_user_prompt(candidate, max_text_length)},
             ],
-            timeout=STAGE2_LLM_TIMEOUT_SECONDS,
+            timeout=min(STAGE2_LLM_TIMEOUT_SECONDS, remaining),
         )
     except Exception as exc:
         logger.error(
@@ -239,7 +255,6 @@ def iter_stage2_evaluations(
     *,
     edital_url: str,
     candidates: list[Stage2InterestCandidate],
-    max_concurrency: int = STAGE2_MAX_CONCURRENCY,
 ) -> Iterator[Stage2LLMOutcome]:
     """Avalia candidatos elegíveis em paralelo e produz cada resultado conforme conclui."""
     if not candidates:
@@ -261,7 +276,8 @@ def iter_stage2_evaluations(
     model = get_openrouter_model()
     max_text_length = get_openrouter_max_text_length()
     client = get_openrouter_client(max_retries=0)
-    workers = max(1, min(max_concurrency, len(candidates)))
+    workers = max(1, min(STAGE2_MAX_CONCURRENCY, len(candidates)))
+    deadline = time.monotonic() + STAGE2_BATCH_TIMEOUT_SECONDS
 
     try:
         with ThreadPoolExecutor(max_workers=workers) as executor:
@@ -273,6 +289,7 @@ def iter_stage2_evaluations(
                     max_text_length=max_text_length,
                     edital_url=edital_url,
                     candidate=candidate,
+                    deadline=deadline,
                 )
                 for candidate in candidates
             ]
