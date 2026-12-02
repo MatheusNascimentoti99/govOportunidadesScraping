@@ -8,15 +8,11 @@ import logging
 import re
 from typing import Any
 
-import requests
-
+from .llm_client import get_openrouter_client
 from .schemas import MAX_TRIAGE_TERM_LENGTH, MAX_TRIAGE_TERMS
 from .settings import get_openrouter_api_key, get_openrouter_model
 
 logger = logging.getLogger("uvicorn.error")
-
-OPENROUTER_CHAT_COMPLETIONS_URL = "https://openrouter.ai/api/v1/chat/completions"
-OPENROUTER_TIMEOUT_SECONDS = 30
 
 _CODE_FENCE_PATTERN = re.compile(r"```(?:json)?\s*(.*?)\s*```", re.DOTALL | re.IGNORECASE)
 _PREFERRED_OBJECT_KEYS = ("triage_terms", "termos_triagem", "termos", "terms", "keywords")
@@ -169,37 +165,25 @@ def generate_triage_terms(title: str, description: str) -> list[str]:
         )
 
     model = get_openrouter_model()
-    headers = {
-        "Authorization": f"Bearer {api_key}",
-        "Content-Type": "application/json",
-        "HTTP-Referer": "https://github.com/MatheusNascimentoti99/govOportunidadesScraping",
-        "X-Title": "GovOportunidades API",
-    }
-    payload = {
-        "model": model,
-        "temperature": 0.2,
-        "messages": [
-            {"role": "system", "content": _SYSTEM_PROMPT},
-            {
-                "role": "user",
-                "content": (
-                    f"Título do Interesse: {title}\n"
-                    f"Descrição do Interesse: {description}\n\n"
-                    "Retorne o array JSON de termos de triagem."
-                ),
-            },
-        ],
-    }
-
+    client = get_openrouter_client()
     try:
-        response = requests.post(
-            OPENROUTER_CHAT_COMPLETIONS_URL,
-            headers=headers,
-            json=payload,
-            timeout=OPENROUTER_TIMEOUT_SECONDS,
+        resp = client.chat.completions.create(
+            model=model,
+            temperature=0.2,
+            messages=[
+                {"role": "system", "content": _SYSTEM_PROMPT},
+                {
+                    "role": "user",
+                    "content": (
+                        f"Título do Interesse: {title}\n"
+                        f"Descrição do Interesse: {description}\n\n"
+                        "Retorne o array JSON de termos de triagem."
+                    ),
+                },
+            ],
+            timeout=30,
         )
-        response.raise_for_status()
-    except requests.RequestException as exc:
+    except Exception as exc:
         logger.error("Erro ao consultar OpenRouter para gerar termos de triagem: %s", exc)
         raise TriageTermsUpstreamError(
             "Não foi possível gerar os termos de triagem automaticamente no momento. "
@@ -207,16 +191,7 @@ def generate_triage_terms(title: str, description: str) -> list[str]:
         ) from exc
 
     try:
-        data = response.json()
-    except ValueError as exc:
-        logger.error("Resposta JSON inválida da OpenRouter ao gerar termos de triagem: %s", exc)
-        raise TriageTermsUpstreamError(
-            "Não foi possível gerar os termos de triagem automaticamente no momento. "
-            "Tente novamente ou informe os termos manualmente."
-        ) from exc
-
-    try:
-        content = data["choices"][0]["message"]["content"]
+        content = resp.choices[0].message.content
     except (KeyError, IndexError, TypeError) as exc:
         logger.error("Estrutura inesperada na resposta da OpenRouter ao gerar termos de triagem: %s", exc)
         raise TriageTermsUpstreamError(

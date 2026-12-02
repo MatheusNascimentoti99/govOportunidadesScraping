@@ -12,24 +12,19 @@ import json
 from unittest.mock import MagicMock, patch
 
 import pytest
-import requests
 from fastapi.testclient import TestClient
 
 from tests.conftest import FakeUsersDB, login_as
 
 
-def _mock_openrouter_response(content: object, status_code: int = 200) -> MagicMock:
-    resp = MagicMock()
-    resp.status_code = status_code
-    if status_code >= 400:
-        http_err = requests.HTTPError(f"{status_code} Error", response=resp)
-        resp.raise_for_status.side_effect = http_err
-    else:
-        resp.raise_for_status.return_value = None
-    resp.json.return_value = {
-        "choices": [{"message": {"content": content}}],
-    }
-    return resp
+def _openrouter_client(content: object) -> MagicMock:
+    """Mock do cliente OpenAI compatível usado na geração de termos de triagem."""
+    text = content if isinstance(content, str) else json.dumps(content)
+    client = MagicMock()
+    client.chat.completions.create.return_value = MagicMock(
+        choices=[MagicMock(message=MagicMock(content=text))]
+    )
+    return client
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -63,7 +58,7 @@ def test_user_creates_interest_with_manual_and_auto_generated_triage_terms_and_l
     assert empty_resp.json() == {"interests": [], "total": 0}
 
     # Criação com termos manuais preserva os termos normalizados e NÃO chama OpenRouter
-    with patch("api.app.triage_terms_service.requests.post") as mock_post:
+    with patch("api.app.triage_terms_service.get_openrouter_client") as mock_post:
         with_terms_resp = client.post(
             "/api/interests",
             json={
@@ -90,19 +85,21 @@ def test_user_creates_interest_with_manual_and_auto_generated_triage_terms_and_l
     assert created_with_terms["updated_at"]
 
     # Criação omitindo triage_terms aciona OpenRouter, normaliza e persiste os termos gerados
-    openrouter_reply = _mock_openrouter_response(
-        json.dumps(
-            [
-                "  engenharia civil  ",
-                "obras públicas",
-                "ENGENHARIA CIVIL",
-                "",
-                "   ",
-                "infraestrutura",
-            ]
-        )
+    openrouter_client = _openrouter_client(
+        [
+            "  engenharia civil  ",
+            "obras públicas",
+            "ENGENHARIA CIVIL",
+            "",
+            "   ",
+            "infraestrutura",
+        ]
     )
-    with patch("api.app.triage_terms_service.requests.post", return_value=openrouter_reply) as mock_post:
+
+    with patch(
+        "api.app.triage_terms_service.get_openrouter_client",
+        return_value=openrouter_client,
+    ) as mock_client_factory:
         without_terms_resp = client.post(
             "/api/interests",
             json={
@@ -111,13 +108,10 @@ def test_user_creates_interest_with_manual_and_auto_generated_triage_terms_and_l
             },
         )
 
-    assert mock_post.call_count == 1
-    call_args, call_kwargs = mock_post.call_args
-    assert call_args[0] == "https://openrouter.ai/api/v1/chat/completions"
-    assert call_kwargs["headers"]["Authorization"] == "Bearer test-openrouter-api-key"
-    sent_payload = call_kwargs["json"]
-    assert sent_payload["model"] == "openai/gpt-4o-mini"
-    user_prompt = sent_payload["messages"][-1]["content"]
+    assert mock_client_factory.call_count == 1
+    sent_kwargs = openrouter_client.chat.completions.create.call_args[1]
+    assert sent_kwargs["model"] == "openai/gpt-4o-mini"
+    user_prompt = sent_kwargs["messages"][-1]["content"]
     assert "Engenharia Civil" in user_prompt
     assert "Oportunidades para fiscalização de obras e infraestrutura." in user_prompt
 
@@ -181,9 +175,11 @@ def test_create_interest_auto_generates_terms_for_null_empty_or_whitespace_input
     expected_terms: list[str],
 ):
     login_as(client, fake_db, email="pesquisadora@gov.br")
-    reply = _mock_openrouter_response(raw_llm_content)
-
-    with patch("api.app.triage_terms_service.requests.post", return_value=reply) as mock_post:
+    client_mock = _openrouter_client(raw_llm_content)
+    with patch(
+        "api.app.triage_terms_service.get_openrouter_client",
+        return_value=client_mock,
+    ) as mock_client_factory:
         resp = client.post(
             "/api/interests",
             json={
@@ -193,7 +189,7 @@ def test_create_interest_auto_generates_terms_for_null_empty_or_whitespace_input
             },
         )
 
-    assert mock_post.call_count == 1
+    assert mock_client_factory.call_count == 1
     assert resp.status_code == 201
     created = resp.json()
     assert created["triage_terms"] == expected_terms
@@ -207,9 +203,11 @@ def test_create_interest_caps_auto_generated_terms_at_50(
     fake_db: FakeUsersDB,
 ):
     login_as(client, fake_db, email="pesquisadora@gov.br")
-    reply = _mock_openrouter_response(json.dumps([f"termo-{i}" for i in range(65)]))
-
-    with patch("api.app.triage_terms_service.requests.post", return_value=reply):
+    client_mock = _openrouter_client([f"termo-{i}" for i in range(65)])
+    with patch(
+        "api.app.triage_terms_service.get_openrouter_client",
+        return_value=client_mock,
+    ):
         resp = client.post(
             "/api/interests",
             json={
@@ -231,7 +229,7 @@ def test_create_interest_rejects_blank_title_or_description_and_invalid_manual_t
 ):
     login_as(client, fake_db, email="pesquisadora@gov.br")
 
-    with patch("api.app.triage_terms_service.requests.post") as mock_post:
+    with patch("api.app.triage_terms_service.get_openrouter_client") as mock_post:
         blank_title = client.post(
             "/api/interests",
             json={"title": "   ", "description": "Descrição válida."},
@@ -277,7 +275,7 @@ def test_user_can_view_and_edit_own_interest_clearing_or_providing_terms(
 ):
     login_as(client, fake_db, email="pesquisadora@gov.br")
 
-    with patch("api.app.triage_terms_service.requests.post") as mock_post:
+    with patch("api.app.triage_terms_service.get_openrouter_client") as mock_post:
         created = client.post(
             "/api/interests",
             json={
@@ -293,7 +291,7 @@ def test_user_can_view_and_edit_own_interest_clearing_or_providing_terms(
     assert fetched_resp.json() == created
 
     # Edição com termos manuais preserva os termos e NÃO chama OpenRouter
-    with patch("api.app.triage_terms_service.requests.post") as mock_post:
+    with patch("api.app.triage_terms_service.get_openrouter_client") as mock_post:
         manual_update_resp = client.put(
             f"/api/interests/{created['id']}",
             json={
@@ -309,10 +307,11 @@ def test_user_can_view_and_edit_own_interest_clearing_or_providing_terms(
     assert manual_updated["updated_at"] > created["updated_at"]
 
     # Edição limpando triage_terms ([]) aciona OpenRouter, salva novos termos e avança updated_at
-    regen_reply = _mock_openrouter_response(
-        json.dumps(["defesa cibernética", "cloud governamental", "lgpd"])
-    )
-    with patch("api.app.triage_terms_service.requests.post", return_value=regen_reply) as mock_post:
+    client_mock = _openrouter_client(["defesa cibernética", "cloud governamental", "lgpd"])
+    with patch(
+        "api.app.triage_terms_service.get_openrouter_client",
+        return_value=client_mock,
+    ) as mock_client_factory:
         updated_resp = client.put(
             f"/api/interests/{created['id']}",
             json={
@@ -322,8 +321,9 @@ def test_user_can_view_and_edit_own_interest_clearing_or_providing_terms(
             },
         )
 
-    assert mock_post.call_count == 1
-    user_prompt = mock_post.call_args.kwargs["json"]["messages"][-1]["content"]
+    assert mock_client_factory.call_count == 1
+    create_call_kwargs = client_mock.chat.completions.create.call_args[1]
+    user_prompt = create_call_kwargs["messages"][-1]["content"]
     assert "Segurança Cibernética e Cloud" in user_prompt
     assert "nuvem governamental" in user_prompt
 
@@ -350,7 +350,7 @@ def test_view_and_edit_nonexistent_interest_returns_404_without_invoking_openrou
     login_as(client, fake_db, email="pesquisadora@gov.br")
 
     assert client.get("/api/interests/9999").status_code == 404
-    with patch("api.app.triage_terms_service.requests.post") as mock_post:
+    with patch("api.app.triage_terms_service.get_openrouter_client") as mock_post:
         resp = client.put(
             "/api/interests/9999",
             json={"title": "Novo", "description": "Nova descrição.", "triage_terms": []},
@@ -382,7 +382,7 @@ def test_missing_openrouter_api_key_returns_503_without_creating_or_modifying_in
 
     monkeypatch.setenv("OPENROUTER_API_KEY", "")
 
-    with patch("api.app.triage_terms_service.requests.post") as mock_post:
+    with patch("api.app.triage_terms_service.get_openrouter_client") as mock_post:
         create_resp = client.post(
             "/api/interests",
             json={"title": "Sem Chave", "description": "Não deve ser criado."},
@@ -405,21 +405,20 @@ def test_missing_openrouter_api_key_returns_503_without_creating_or_modifying_in
 
 
 @pytest.mark.parametrize(
-    "post_kwargs",
+    "failure",
     [
-        {"side_effect": requests.ConnectionError("connection reset")},
-        {"side_effect": requests.Timeout("request timed out")},
-        {"return_value": _mock_openrouter_response("", status_code=500)},
-        {"return_value": _mock_openrouter_response("", status_code=429)},
-        {"return_value": _mock_openrouter_response("desculpe, não consegui gerar em JSON")},
-        {"return_value": _mock_openrouter_response(json.dumps([]))},
-        {"return_value": _mock_openrouter_response(json.dumps(["   ", "x" * 101]))},
+        Exception("connection reset"),
+        Exception("request timed out"),
+        "",
+        "desculpe, não consegui gerar em JSON",
+        json.dumps([]),
+        json.dumps(["   ", "x" * 101]),
     ],
 )
 def test_openrouter_failures_return_502_and_leave_database_untouched(
     client: TestClient,
     fake_db: FakeUsersDB,
-    post_kwargs: dict,
+    failure,
 ):
     login_as(client, fake_db, email="pesquisadora@gov.br")
 
@@ -432,7 +431,16 @@ def test_openrouter_failures_return_502_and_leave_database_untouched(
         },
     ).json()
 
-    with patch("api.app.triage_terms_service.requests.post", **post_kwargs):
+    if isinstance(failure, Exception):
+        client_mock = MagicMock()
+        client_mock.chat.completions.create.side_effect = failure
+    else:
+        client_mock = _openrouter_client(failure)
+
+    with patch(
+        "api.app.triage_terms_service.get_openrouter_client",
+        return_value=client_mock,
+    ):
         create_resp = client.post(
             "/api/interests",
             json={"title": "Novo com Falha", "description": "Não deve persistir."},
@@ -579,7 +587,7 @@ def test_user_cannot_view_edit_pause_reactivate_or_delete_another_users_interest
 
     assert client.get("/api/interests").json() == {"interests": [], "total": 0}
     assert client.get(f"/api/interests/{ana_interest['id']}").status_code == 404
-    with patch("api.app.triage_terms_service.requests.post") as mock_post:
+    with patch("api.app.triage_terms_service.get_openrouter_client") as mock_post:
         put_resp = client.put(
             f"/api/interests/{ana_interest['id']}",
             json={
