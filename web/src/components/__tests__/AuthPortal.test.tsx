@@ -223,6 +223,26 @@ describe("AuthPortal — Login e bloqueio por status", () => {
     await user.click(screen.getByRole("tab", { name: /solicitar acesso/i }));
     expect(screen.queryByRole("link", { name: /esqueci minha senha/i })).not.toBeInTheDocument();
   });
+
+  it("exibe confirmação de sucesso no login após redefinição de senha sem autenticar automaticamente", async () => {
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      if (String(input) === "/api/auth/me") {
+        return jsonResponse({ detail: "Autenticação necessária." }, 401);
+      }
+      throw new Error(`Chamada inesperada: ${String(input)}`);
+    });
+
+    render(
+      <AuthPortal
+        initialTab="login"
+        initialSuccessNotice="Senha redefinida com sucesso. Faça login com sua nova senha."
+      />,
+    );
+
+    const statusBanner = await screen.findByRole("status");
+    expect(statusBanner).toHaveTextContent(/senha redefinida com sucesso/i);
+    expect(screen.getByRole("button", { name: /^entrar$/i })).toBeInTheDocument();
+  });
 });
 
 describe("AuthPortal — Persistência de sessão e Logout", () => {

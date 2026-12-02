@@ -16,6 +16,21 @@ export interface ForgotPasswordResult {
   message: string;
 }
 
+export interface ResetPasswordValidateResult {
+  valid: boolean;
+  message: string;
+}
+
+export interface ResetPasswordResult {
+  message: string;
+}
+
+export const INVALID_RESET_TOKEN_MESSAGE =
+  "Este link de redefinição de senha é inválido ou expirou. Solicite um novo link.";
+
+export const RESET_PASSWORD_SUCCESS_MESSAGE =
+  "Senha redefinida com sucesso. Faça login com sua nova senha.";
+
 export class ApiError extends Error {
   status: number;
 
@@ -132,4 +147,40 @@ export async function requestPasswordReset(email: string): Promise<ForgotPasswor
     "Não foi possível enviar o e-mail de recuperação no momento. Tente novamente em instantes.",
   );
   return (await response.json()) as ForgotPasswordResult;
+}
+
+export async function validateResetPasswordToken(
+  token: string,
+): Promise<ResetPasswordValidateResult> {
+  const response = await apiRequest(
+    "/api/auth/reset-password/validate",
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ token }),
+    },
+    INVALID_RESET_TOKEN_MESSAGE,
+  );
+  return (await response.json()) as ResetPasswordValidateResult;
+}
+
+export async function confirmPasswordReset(
+  token: string,
+  password: string,
+  passwordConfirmation: string,
+): Promise<ResetPasswordResult> {
+  const response = await apiRequest(
+    "/api/auth/reset-password",
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        token,
+        password,
+        password_confirmation: passwordConfirmation,
+      }),
+    },
+    "Não foi possível redefinir a senha. Tente novamente.",
+  );
+  return (await response.json()) as ResetPasswordResult;
 }

@@ -96,8 +96,13 @@ def _require_jwt_secret() -> str:
     return secret
 
 
-def create_access_token(user_id: int, email: str, role: str) -> str:
-    """Emite um JWT assinado contendo a identidade do Usuário autenticado."""
+def create_access_token(
+    user_id: int,
+    email: str,
+    role: str,
+    token_version: int = 0,
+) -> str:
+    """Emite um JWT assinado contendo a identidade e a versão de sessão do Usuário."""
     secret = _require_jwt_secret()
     now = datetime.now(timezone.utc)
     expires = now + timedelta(hours=get_jwt_expire_hours())
@@ -105,6 +110,7 @@ def create_access_token(user_id: int, email: str, role: str) -> str:
         "sub": str(user_id),
         "email": email,
         "role": role,
+        "tv": token_version,
         "iat": int(now.timestamp()),
         "exp": int(expires.timestamp()),
     }
@@ -173,10 +179,21 @@ def get_current_user(request: Request, conn=Depends(get_db)) -> AuthenticatedUse
             detail="Sessão inválida.",
         ) from exc
 
+    raw_token_version = payload.get("tv", 0)
+    if (
+        isinstance(raw_token_version, bool)
+        or not isinstance(raw_token_version, int)
+        or raw_token_version < 0
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Sessão inválida.",
+        )
+
     with conn.cursor() as cur:
         cur.execute(
             """
-            SELECT id, email, role, status
+            SELECT id, email, role, status, token_version
             FROM users
             WHERE id = %s
             LIMIT 1
@@ -192,7 +209,8 @@ def get_current_user(request: Request, conn=Depends(get_db)) -> AuthenticatedUse
         )
 
     user = AuthenticatedUser(id=row[0], email=row[1], role=row[2], status=row[3])
-    if user.status != "active":
+    current_token_version = row[4] if row[4] is not None else 0
+    if user.status != "active" or raw_token_version != current_token_version:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Sessão inválida ou Usuário inativo.",

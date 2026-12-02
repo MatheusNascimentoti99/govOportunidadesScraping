@@ -14,6 +14,7 @@ import hashlib
 import re
 from unittest.mock import MagicMock, patch
 
+import jwt
 import pytest
 from fastapi.testclient import TestClient
 
@@ -560,6 +561,551 @@ def test_forgot_password_returns_503_and_invalidates_new_token_when_smtp_unconfi
 def test_forgot_password_rejects_invalid_email_format(client: TestClient):
     resp = client.post("/api/auth/forgot-password", json={"email": "email-invalido"})
     assert resp.status_code == 422
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Slice 6: Validação prévia do token de redefinição (POST /api/auth/reset-password/validate)
+# ─────────────────────────────────────────────────────────────────────────────
+
+def _issue_reset_token_via_api(client: TestClient, email: str) -> str:
+    with patch("smtplib.SMTP") as smtp_mock:
+        resp = client.post("/api/auth/forgot-password", json={"email": email})
+    assert resp.status_code == 200
+    _, _, _, body = _decode_reset_email(smtp_mock)
+    match = re.search(
+        r"https://painel\.govoportunidades\.test/redefinir-senha\?token=([A-Za-z0-9_\-]+)",
+        body,
+    )
+    assert match is not None
+    return match.group(1)
+
+
+@pytest.mark.parametrize("user_status", ["active", "pending"])
+def test_validate_reset_token_accepts_valid_token_for_eligible_users(
+    client: TestClient,
+    fake_db: FakeUsersDB,
+    user_status: str,
+):
+    email = f"valido.{user_status}@gov.br"
+    fake_db.add_user(
+        email=email,
+        password_hash=hash_password("senha-antiga-123"),
+        role="user",
+        status=user_status,
+    )
+    raw_token = _issue_reset_token_via_api(client, email)
+
+    resp = client.post("/api/auth/reset-password/validate", json={"token": raw_token})
+
+    assert resp.status_code == 200
+    assert resp.json()["valid"] is True
+
+
+@pytest.mark.parametrize("payload", [{"token": ""}, {"token": "   "}, {}, {"token": "token-inexistente"}])
+def test_validate_reset_token_rejects_missing_or_unknown_token(
+    client: TestClient,
+    payload: dict[str, str],
+):
+    resp = client.post("/api/auth/reset-password/validate", json=payload)
+
+    assert resp.status_code == 400
+    assert "inválido" in resp.json()["detail"].lower()
+
+
+def test_validate_reset_token_rejects_expired_token(client: TestClient, fake_db: FakeUsersDB):
+    user = fake_db.add_user(
+        email="expirado@gov.br",
+        password_hash=hash_password("senha-antiga-123"),
+        role="user",
+        status="active",
+    )
+    expired_at = datetime.now(timezone.utc) - timedelta(minutes=1)
+    fake_db.add_password_reset_token(
+        user_id=user["id"],
+        token_hash=hashlib.sha256(b"token-expirado").hexdigest(),
+        expires_at=expired_at,
+        created_at=expired_at - timedelta(hours=1),
+    )
+
+    resp = client.post("/api/auth/reset-password/validate", json={"token": "token-expirado"})
+
+    assert resp.status_code == 400
+    assert "inválido" in resp.json()["detail"].lower()
+
+
+def test_validate_reset_token_rejects_already_used_token(client: TestClient, fake_db: FakeUsersDB):
+    user = fake_db.add_user(
+        email="usado@gov.br",
+        password_hash=hash_password("senha-antiga-123"),
+        role="user",
+        status="active",
+    )
+    now = datetime.now(timezone.utc)
+    fake_db.add_password_reset_token(
+        user_id=user["id"],
+        token_hash=hashlib.sha256(b"token-usado").hexdigest(),
+        expires_at=now + timedelta(hours=1),
+        created_at=now,
+        used_at=now,
+    )
+
+    resp = client.post("/api/auth/reset-password/validate", json={"token": "token-usado"})
+
+    assert resp.status_code == 400
+    assert "inválido" in resp.json()["detail"].lower()
+
+
+@pytest.mark.parametrize("blocked_status", ["rejected", "disabled"])
+def test_validate_reset_token_rejects_user_blocked_after_issuance(
+    client: TestClient,
+    fake_db: FakeUsersDB,
+    blocked_status: str,
+):
+    email = f"bloqueado.{blocked_status}@gov.br"
+    fake_db.add_user(
+        email=email,
+        password_hash=hash_password("senha-antiga-123"),
+        role="user",
+        status="active",
+    )
+    raw_token = _issue_reset_token_via_api(client, email)
+    fake_db.by_email[email]["status"] = blocked_status
+
+    resp = client.post("/api/auth/reset-password/validate", json={"token": raw_token})
+
+    assert resp.status_code == 400
+    assert "inválido" in resp.json()["detail"].lower()
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Slice 7: Conclusão da redefinição de senha (POST /api/auth/reset-password)
+# ─────────────────────────────────────────────────────────────────────────────
+
+def test_reset_password_updates_password_consumes_token_and_does_not_auto_login(
+    client: TestClient,
+    fake_db: FakeUsersDB,
+):
+    email = "redefinicao@gov.br"
+    fake_db.add_user(
+        email=email,
+        password_hash=hash_password("senha-antiga-123"),
+        role="user",
+        status="active",
+    )
+    raw_token = _issue_reset_token_via_api(client, email)
+
+    with patch("smtplib.SMTP"):
+        resp = client.post(
+            "/api/auth/reset-password",
+            json={
+                "token": raw_token,
+                "password": "nova-senha-segura-456",
+                "password_confirmation": "nova-senha-segura-456",
+            },
+        )
+
+    assert resp.status_code == 200
+    assert "redefinida" in resp.json()["message"].lower()
+    assert "access_token" not in resp.cookies
+
+    # Reutilização do mesmo link falha atomicamente
+    reuse_resp = client.post(
+        "/api/auth/reset-password",
+        json={
+            "token": raw_token,
+            "password": "outra-senha-789",
+            "password_confirmation": "outra-senha-789",
+        },
+    )
+    assert reuse_resp.status_code == 400
+
+    # Validação prévia do token já usado também falha
+    validate_after = client.post("/api/auth/reset-password/validate", json={"token": raw_token})
+    assert validate_after.status_code == 400
+
+    # Senha antiga não funciona mais; nova senha funciona
+    old_login = client.post(
+        "/api/auth/login",
+        json={"email": email, "password": "senha-antiga-123"},
+    )
+    assert old_login.status_code == 401
+
+    new_login = client.post(
+        "/api/auth/login",
+        json={"email": email, "password": "nova-senha-segura-456"},
+    )
+    assert new_login.status_code == 200
+    assert new_login.json()["email"] == email
+
+
+def test_reset_password_preserves_pending_status(client: TestClient, fake_db: FakeUsersDB):
+    email = "pendente.reset@gov.br"
+    fake_db.add_user(
+        email=email,
+        password_hash=hash_password("senha-antiga-123"),
+        role="user",
+        status="pending",
+    )
+    raw_token = _issue_reset_token_via_api(client, email)
+
+    with patch("smtplib.SMTP"):
+        resp = client.post(
+            "/api/auth/reset-password",
+            json={
+                "token": raw_token,
+                "password": "nova-senha-pendente-456",
+                "password_confirmation": "nova-senha-pendente-456",
+            },
+        )
+
+    assert resp.status_code == 200
+    assert fake_db.by_email[email]["status"] == "pending"
+
+    login_while_pending = client.post(
+        "/api/auth/login",
+        json={"email": email, "password": "nova-senha-pendente-456"},
+    )
+    assert login_while_pending.status_code == 403
+    assert "pendente" in login_while_pending.json()["detail"].lower()
+
+    # Após aprovação por um Admin, consegue entrar com a nova senha
+    fake_db.by_email[email]["status"] = "active"
+    login_after_approval = client.post(
+        "/api/auth/login",
+        json={"email": email, "password": "nova-senha-pendente-456"},
+    )
+    assert login_after_approval.status_code == 200
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        {"token": "qualquer", "password": "1234567", "password_confirmation": "1234567"},
+        {"token": "qualquer", "password": "ááá", "password_confirmation": "ááá"},
+        {"token": "qualquer", "password": "á" * 37, "password_confirmation": "á" * 37},
+        {"token": "qualquer", "password": "nova-senha-123", "password_confirmation": "outra-senha-456"},
+        {"token": "qualquer", "password": "nova-senha-123"},
+    ],
+)
+def test_reset_password_rejects_invalid_password_or_confirmation(
+    client: TestClient,
+    payload: dict[str, str],
+):
+    resp = client.post("/api/auth/reset-password", json=payload)
+    assert resp.status_code == 422
+
+
+@pytest.mark.parametrize("boundary_password", ["áááá", "á" * 36])
+def test_reset_password_accepts_utf8_byte_boundaries_8_and_72(
+    client: TestClient,
+    fake_db: FakeUsersDB,
+    boundary_password: str,
+):
+    email = f"limite.{len(boundary_password.encode('utf-8'))}@gov.br"
+    fake_db.add_user(
+        email=email,
+        password_hash=hash_password("senha-antiga-123"),
+        role="user",
+        status="active",
+    )
+    raw_token = _issue_reset_token_via_api(client, email)
+
+    with patch("smtplib.SMTP"):
+        resp = client.post(
+            "/api/auth/reset-password",
+            json={
+                "token": raw_token,
+                "password": boundary_password,
+                "password_confirmation": boundary_password,
+            },
+        )
+
+    assert resp.status_code == 200
+    login_resp = client.post(
+        "/api/auth/login",
+        json={"email": email, "password": boundary_password},
+    )
+    assert login_resp.status_code == 200
+
+
+@pytest.mark.parametrize("blocked_status", ["rejected", "disabled"])
+def test_reset_password_rejects_blocked_user_and_keeps_password_unchanged(
+    client: TestClient,
+    fake_db: FakeUsersDB,
+    blocked_status: str,
+):
+    email = f"reset.bloqueado.{blocked_status}@gov.br"
+    original_hash = hash_password("senha-antiga-123")
+    fake_db.add_user(
+        email=email,
+        password_hash=original_hash,
+        role="user",
+        status="active",
+    )
+    raw_token = _issue_reset_token_via_api(client, email)
+    fake_db.by_email[email]["status"] = blocked_status
+
+    resp = client.post(
+        "/api/auth/reset-password",
+        json={
+            "token": raw_token,
+            "password": "nova-senha-segura-456",
+            "password_confirmation": "nova-senha-segura-456",
+        },
+    )
+
+    assert resp.status_code == 400
+    assert fake_db.by_email[email]["password_hash"] == original_hash
+
+
+def test_reset_password_rejects_expired_token(client: TestClient, fake_db: FakeUsersDB):
+    user = fake_db.add_user(
+        email="reset.expirado@gov.br",
+        password_hash=hash_password("senha-antiga-123"),
+        role="user",
+        status="active",
+    )
+    expired_at = datetime.now(timezone.utc) - timedelta(seconds=10)
+    fake_db.add_password_reset_token(
+        user_id=user["id"],
+        token_hash=hashlib.sha256(b"token-expirado-reset").hexdigest(),
+        expires_at=expired_at,
+        created_at=expired_at - timedelta(hours=1),
+    )
+
+    resp = client.post(
+        "/api/auth/reset-password",
+        json={
+            "token": "token-expirado-reset",
+            "password": "nova-senha-segura-456",
+            "password_confirmation": "nova-senha-segura-456",
+        },
+    )
+
+    assert resp.status_code == 400
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Slice 8: Invalidação imediata de sessões (token_version) e compatibilidade legada
+# ─────────────────────────────────────────────────────────────────────────────
+
+def _create_legacy_jwt(user_id: int, email: str, role: str = "user") -> str:
+    now = datetime.now(timezone.utc)
+    payload = {
+        "sub": str(user_id),
+        "email": email,
+        "role": role,
+        "iat": int(now.timestamp()),
+        "exp": int((now + timedelta(hours=2)).timestamp()),
+    }
+    return jwt.encode(payload, "test-jwt-secret-key-at-least-32-bytes", algorithm="HS256")
+
+
+def test_reset_password_invalidates_prior_and_legacy_jwts_and_allows_new_login(
+    client: TestClient,
+    fake_db: FakeUsersDB,
+):
+    email = "sessoes.reset@gov.br"
+    user = fake_db.add_user(
+        email=email,
+        password_hash=hash_password("senha-antiga-123"),
+        role="user",
+        status="active",
+    )
+
+    login_before = client.post(
+        "/api/auth/login",
+        json={"email": email, "password": "senha-antiga-123"},
+    )
+    assert login_before.status_code == 200
+    prior_jwt = login_before.cookies.get("access_token")
+    assert prior_jwt is not None
+
+    legacy_jwt = _create_legacy_jwt(user_id=user["id"], email=email, role="user")
+
+    # Antes da redefinição, tanto o JWT recém-emitido quanto o JWT legado (sem `tv`) funcionam
+    client.cookies.clear()
+    client.cookies.set("access_token", prior_jwt)
+    assert client.get("/api/auth/me").status_code == 200
+
+    client.cookies.clear()
+    client.cookies.set("access_token", legacy_jwt)
+    assert client.get("/api/auth/me").status_code == 200
+
+    raw_token = _issue_reset_token_via_api(client, email)
+    with patch("smtplib.SMTP"):
+        reset_resp = client.post(
+            "/api/auth/reset-password",
+            json={
+                "token": raw_token,
+                "password": "nova-senha-segura-456",
+                "password_confirmation": "nova-senha-segura-456",
+            },
+        )
+    assert reset_resp.status_code == 200
+
+    # Após a redefinição, todos os JWTs anteriores (com ou sem `tv`) são invalidados imediatamente
+    client.cookies.clear()
+    client.cookies.set("access_token", prior_jwt)
+    assert client.get("/api/auth/me").status_code == 401
+
+    client.cookies.clear()
+    client.cookies.set("access_token", legacy_jwt)
+    assert client.get("/api/auth/me").status_code == 401
+
+    # Novo login com a nova senha gera sessão válida
+    client.cookies.clear()
+    login_after = client.post(
+        "/api/auth/login",
+        json={"email": email, "password": "nova-senha-segura-456"},
+    )
+    assert login_after.status_code == 200
+    new_jwt = login_after.cookies.get("access_token")
+    assert new_jwt is not None
+    assert new_jwt != prior_jwt
+
+    assert client.get("/api/auth/me").status_code == 200
+
+    # JWT antigo continua inválido mesmo após novo login
+    client.cookies.clear()
+    client.cookies.set("access_token", prior_jwt)
+    assert client.get("/api/auth/me").status_code == 401
+
+
+@pytest.mark.parametrize("bad_tv", ["1", True, -1])
+def test_me_rejects_jwt_with_malformed_token_version(
+    client: TestClient,
+    fake_db: FakeUsersDB,
+    bad_tv,
+):
+    user = fake_db.add_user(
+        email="tv.invalido@gov.br",
+        password_hash=hash_password("senha-antiga-123"),
+        role="user",
+        status="active",
+    )
+    now = datetime.now(timezone.utc)
+    token = jwt.encode(
+        {
+            "sub": str(user["id"]),
+            "email": user["email"],
+            "role": user["role"],
+            "tv": bad_tv,
+            "iat": int(now.timestamp()),
+            "exp": int((now + timedelta(hours=2)).timestamp()),
+        },
+        "test-jwt-secret-key-at-least-32-bytes",
+        algorithm="HS256",
+    )
+    client.cookies.set("access_token", token)
+    assert client.get("/api/auth/me").status_code == 401
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Slice 9: E-mail transacional best-effort de confirmação de alteração de senha
+# ─────────────────────────────────────────────────────────────────────────────
+
+def test_reset_password_sends_confirmation_email_on_success(
+    client: TestClient,
+    fake_db: FakeUsersDB,
+):
+    email = "confirmacao.email@gov.br"
+    fake_db.add_user(
+        email=email,
+        password_hash=hash_password("senha-antiga-123"),
+        role="user",
+        status="active",
+    )
+    raw_token = _issue_reset_token_via_api(client, email)
+
+    with patch("smtplib.SMTP") as smtp_mock:
+        resp = client.post(
+            "/api/auth/reset-password",
+            json={
+                "token": raw_token,
+                "password": "nova-senha-segura-456",
+                "password_confirmation": "nova-senha-segura-456",
+            },
+        )
+
+    assert resp.status_code == 200
+    sender, recipients, subject, body = _decode_reset_email(smtp_mock)
+    assert sender == "noreply@govoportunidades.test"
+    assert recipients == [email]
+    assert "senha" in subject.lower()
+    assert "alterada" in body.lower() or "redefinida" in body.lower()
+
+
+def test_reset_password_succeeds_best_effort_when_confirmation_email_fails(
+    client: TestClient,
+    fake_db: FakeUsersDB,
+):
+    email = "best.effort@gov.br"
+    fake_db.add_user(
+        email=email,
+        password_hash=hash_password("senha-antiga-123"),
+        role="user",
+        status="active",
+    )
+    raw_token = _issue_reset_token_via_api(client, email)
+
+    with patch("smtplib.SMTP", side_effect=OSError("SMTP down")):
+        resp = client.post(
+            "/api/auth/reset-password",
+            json={
+                "token": raw_token,
+                "password": "nova-senha-segura-456",
+                "password_confirmation": "nova-senha-segura-456",
+            },
+        )
+
+    assert resp.status_code == 200
+
+    # A troca não foi desfeita e o token permanece consumido
+    reuse = client.post("/api/auth/reset-password/validate", json={"token": raw_token})
+    assert reuse.status_code == 400
+
+    login_resp = client.post(
+        "/api/auth/login",
+        json={"email": email, "password": "nova-senha-segura-456"},
+    )
+    assert login_resp.status_code == 200
+
+
+def test_reset_password_succeeds_best_effort_when_smtp_unconfigured(
+    client: TestClient,
+    fake_db: FakeUsersDB,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    email = "best.effort.semsmtp@gov.br"
+    fake_db.add_user(
+        email=email,
+        password_hash=hash_password("senha-antiga-123"),
+        role="user",
+        status="active",
+    )
+    raw_token = _issue_reset_token_via_api(client, email)
+
+    monkeypatch.setenv("SCRAPY_MAIL_USER", "")
+    monkeypatch.setenv("SCRAPY_MAIL_PASS", "")
+
+    resp = client.post(
+        "/api/auth/reset-password",
+        json={
+            "token": raw_token,
+            "password": "nova-senha-segura-456",
+            "password_confirmation": "nova-senha-segura-456",
+        },
+    )
+    assert resp.status_code == 200
+    assert (
+        client.post(
+            "/api/auth/login",
+            json={"email": email, "password": "nova-senha-segura-456"},
+        ).status_code
+        == 200
+    )
+
 
 
 

@@ -28,7 +28,11 @@ class FakeUsersCursor:
         sql_upper = sql.upper()
         self._result = []
 
-        if sql_upper.startswith("CREATE TABLE") or sql_upper.startswith("CREATE INDEX"):
+        if (
+            sql_upper.startswith("CREATE TABLE")
+            or sql_upper.startswith("CREATE INDEX")
+            or sql_upper.startswith("ALTER TABLE")
+        ):
             return
 
         if sql_upper.startswith("INSERT INTO USERS"):
@@ -62,12 +66,36 @@ class FakeUsersCursor:
                 self._result = [(user["id"], user["email"], user["role"], user["status"])]
             return
 
-        if sql_upper.startswith("SELECT ID, EMAIL, PASSWORD_HASH, ROLE, STATUS FROM USERS WHERE EMAIL = %S"):
+        if sql_upper.startswith(
+            "SELECT ID, EMAIL, PASSWORD_HASH, ROLE, STATUS, TOKEN_VERSION FROM USERS WHERE EMAIL = %S"
+        ):
             email = params[0]
             user = self._store.by_email.get(email)
             if user:
                 self._result = [
-                    (user["id"], user["email"], user["password_hash"], user["role"], user["status"])
+                    (
+                        user["id"],
+                        user["email"],
+                        user["password_hash"],
+                        user["role"],
+                        user["status"],
+                        user["token_version"],
+                    )
+                ]
+            return
+
+        if sql_upper.startswith("SELECT ID, EMAIL, ROLE, STATUS, TOKEN_VERSION FROM USERS WHERE ID = %S"):
+            user_id = params[0]
+            user = self._store.by_id.get(user_id)
+            if user:
+                self._result = [
+                    (
+                        user["id"],
+                        user["email"],
+                        user["role"],
+                        user["status"],
+                        user["token_version"],
+                    )
                 ]
             return
 
@@ -150,6 +178,56 @@ class FakeUsersCursor:
             ]
             return
 
+        if sql_upper.startswith(
+            "SELECT PRT.ID, PRT.EXPIRES_AT, PRT.USED_AT, U.STATUS FROM PASSWORD_RESET_TOKENS AS PRT JOIN USERS AS U ON U.ID = PRT.USER_ID WHERE PRT.TOKEN_HASH = %S"
+        ):
+            token_hash = params[0]
+            for token_row in self._store.password_reset_tokens:
+                if token_row["token_hash"] == token_hash:
+                    user = self._store.by_id.get(token_row["user_id"])
+                    if user:
+                        self._result = [
+                            (
+                                token_row["id"],
+                                token_row["expires_at"],
+                                token_row["used_at"],
+                                user["status"],
+                            )
+                        ]
+                    break
+            return
+
+        if sql_upper.startswith(
+            "UPDATE PASSWORD_RESET_TOKENS AS PRT SET USED_AT = %S FROM USERS AS U WHERE PRT.USER_ID = U.ID AND PRT.TOKEN_HASH = %S AND PRT.USED_AT IS NULL AND PRT.EXPIRES_AT > %S AND U.STATUS IN ('ACTIVE', 'PENDING') RETURNING PRT.USER_ID, U.EMAIL"
+        ):
+            used_at, token_hash, now = params
+            for token_row in self._store.password_reset_tokens:
+                if token_row["token_hash"] != token_hash or token_row["used_at"] is not None:
+                    continue
+                expires_at = token_row["expires_at"]
+                if expires_at.tzinfo is None:
+                    expires_at = expires_at.replace(tzinfo=timezone.utc)
+                if expires_at <= now:
+                    continue
+                user = self._store.by_id.get(token_row["user_id"])
+                if user and user["status"] in ("active", "pending"):
+                    token_row["used_at"] = used_at
+                    self._result = [(user["id"], user["email"])]
+                break
+            return
+
+        if sql_upper.startswith(
+            "UPDATE USERS SET PASSWORD_HASH = %S, TOKEN_VERSION = TOKEN_VERSION + 1, UPDATED_AT = NOW() WHERE ID = %S AND STATUS IN ('ACTIVE', 'PENDING') RETURNING ID"
+        ):
+            password_hash, user_id = params
+            user = self._store.by_id.get(user_id)
+            if user and user["status"] in ("active", "pending"):
+                user["password_hash"] = password_hash
+                user["token_version"] += 1
+                user["updated_at"] = datetime.now(timezone.utc)
+                self._result = [(user["id"],)]
+            return
+
         raise NotImplementedError(f"Query não suportada pelo FakeUsersCursor: {sql}")
 
     def fetchone(self) -> tuple[Any, ...] | None:
@@ -196,6 +274,7 @@ class FakeUsersDB:
         password_hash: str,
         role: str = "user",
         status: str = "pending",
+        token_version: int = 0,
     ) -> dict[str, Any]:
         now = datetime.now(timezone.utc)
         user = {
@@ -204,6 +283,7 @@ class FakeUsersDB:
             "password_hash": password_hash,
             "role": role,
             "status": status,
+            "token_version": token_version,
             "created_at": now,
             "updated_at": now,
         }

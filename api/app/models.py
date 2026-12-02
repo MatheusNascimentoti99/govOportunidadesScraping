@@ -47,9 +47,16 @@ def _ensure_schema(conn) -> None:
                               CHECK (role IN ('user', 'admin')),
                 status        TEXT NOT NULL DEFAULT 'pending'
                               CHECK (status IN ('pending', 'active', 'rejected', 'disabled')),
+                token_version INTEGER NOT NULL DEFAULT 0,
                 created_at    TIMESTAMPTZ NOT NULL DEFAULT NOW(),
                 updated_at    TIMESTAMPTZ NOT NULL DEFAULT NOW()
             );
+            """
+        )
+        cur.execute(
+            """
+            ALTER TABLE users
+            ADD COLUMN IF NOT EXISTS token_version INTEGER NOT NULL DEFAULT 0;
             """
         )
         cur.execute(
