@@ -28,7 +28,7 @@ class FakeUsersCursor:
         sql_upper = sql.upper()
         self._result = []
 
-        if sql_upper.startswith("CREATE TABLE"):
+        if sql_upper.startswith("CREATE TABLE") or sql_upper.startswith("CREATE INDEX"):
             return
 
         if sql_upper.startswith("INSERT INTO USERS"):
@@ -53,6 +53,13 @@ class FakeUsersCursor:
             user = self._store.by_email.get(email)
             if user:
                 self._result = [(user["role"], user["status"])]
+            return
+
+        if sql_upper.startswith("SELECT ID, EMAIL, ROLE, STATUS FROM USERS WHERE EMAIL = %S"):
+            email = params[0]
+            user = self._store.by_email.get(email)
+            if user:
+                self._result = [(user["id"], user["email"], user["role"], user["status"])]
             return
 
         if sql_upper.startswith("SELECT ID, EMAIL, PASSWORD_HASH, ROLE, STATUS FROM USERS WHERE EMAIL = %S"):
@@ -99,6 +106,50 @@ class FakeUsersCursor:
                 ]
             return
 
+        if sql_upper.startswith(
+            "SELECT CREATED_AT FROM PASSWORD_RESET_TOKENS WHERE USER_ID = %S ORDER BY CREATED_AT DESC LIMIT 1"
+        ):
+            user_id = params[0]
+            matching = [
+                t for t in self._store.password_reset_tokens if t["user_id"] == user_id
+            ]
+            if matching:
+                latest = max(matching, key=lambda t: t["created_at"])
+                self._result = [(latest["created_at"],)]
+            return
+
+        if sql_upper.startswith("INSERT INTO PASSWORD_RESET_TOKENS"):
+            user_id, token_hash, expires_at, created_at = params
+            token_row = self._store.add_password_reset_token(
+                user_id=user_id,
+                token_hash=token_hash,
+                expires_at=expires_at,
+                created_at=created_at,
+            )
+            if "RETURNING ID" in sql_upper:
+                self._result = [(token_row["id"],)]
+            return
+
+        if sql_upper.startswith(
+            "UPDATE PASSWORD_RESET_TOKENS SET USED_AT = %S WHERE USER_ID = %S AND ID <> %S AND USED_AT IS NULL"
+        ):
+            used_at, user_id, keep_id = params
+            for token_row in self._store.password_reset_tokens:
+                if (
+                    token_row["user_id"] == user_id
+                    and token_row["id"] != keep_id
+                    and token_row["used_at"] is None
+                ):
+                    token_row["used_at"] = used_at
+            return
+
+        if sql_upper.startswith("DELETE FROM PASSWORD_RESET_TOKENS WHERE ID = %S"):
+            token_id = params[0]
+            self._store.password_reset_tokens = [
+                t for t in self._store.password_reset_tokens if t["id"] != token_id
+            ]
+            return
+
         raise NotImplementedError(f"Query não suportada pelo FakeUsersCursor: {sql}")
 
     def fetchone(self) -> tuple[Any, ...] | None:
@@ -113,8 +164,31 @@ class FakeUsersDB:
 
     def __init__(self) -> None:
         self._next_id = 1
+        self._next_reset_token_id = 1
         self.by_id: dict[int, dict[str, Any]] = {}
         self.by_email: dict[str, dict[str, Any]] = {}
+        self.password_reset_tokens: list[dict[str, Any]] = []
+
+    def add_password_reset_token(
+        self,
+        *,
+        user_id: int,
+        token_hash: str,
+        expires_at: datetime,
+        created_at: datetime | None = None,
+        used_at: datetime | None = None,
+    ) -> dict[str, Any]:
+        row = {
+            "id": self._next_reset_token_id,
+            "user_id": user_id,
+            "token_hash": token_hash,
+            "expires_at": expires_at,
+            "used_at": used_at,
+            "created_at": created_at or datetime.now(timezone.utc),
+        }
+        self._next_reset_token_id += 1
+        self.password_reset_tokens.append(row)
+        return row
 
     def add_user(
         self,

@@ -12,6 +12,10 @@ export interface RegisterResult extends AuthenticatedUser {
   message: string;
 }
 
+export interface ForgotPasswordResult {
+  message: string;
+}
+
 export class ApiError extends Error {
   status: number;
 
@@ -75,13 +79,21 @@ export async function fetchCurrentUser(): Promise<AuthenticatedUser | null> {
   return (await response.json()) as AuthenticatedUser;
 }
 
-export async function registerUser(email: string, password: string): Promise<RegisterResult> {
+export async function registerUser(
+  email: string,
+  password: string,
+  passwordConfirmation: string,
+): Promise<RegisterResult> {
   const response = await apiRequest(
     "/api/auth/register",
     {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ email, password }),
+      body: JSON.stringify({
+        email,
+        password,
+        password_confirmation: passwordConfirmation,
+      }),
     },
     "Não foi possível concluir o cadastro.",
   );
@@ -107,4 +119,17 @@ export async function logoutUser(): Promise<void> {
     { method: "POST" },
     "Não foi possível encerrar a sessão.",
   );
+}
+
+export async function requestPasswordReset(email: string): Promise<ForgotPasswordResult> {
+  const response = await apiRequest(
+    "/api/auth/forgot-password",
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ email }),
+    },
+    "Não foi possível enviar o e-mail de recuperação no momento. Tente novamente em instantes.",
+  );
+  return (await response.json()) as ForgotPasswordResult;
 }

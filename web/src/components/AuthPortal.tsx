@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import { useEffect, useState, type FormEvent } from "react";
 import {
   ApiError,
@@ -25,6 +26,7 @@ export function AuthPortal({ initialTab = "login" }: AuthPortalProps) {
 
   const [email, setEmail] = useState<string>("");
   const [password, setPassword] = useState<string>("");
+  const [passwordConfirmation, setPasswordConfirmation] = useState<string>("");
   const [submitting, setSubmitting] = useState<boolean>(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [pendingNotice, setPendingNotice] = useState<string | null>(null);
@@ -55,6 +57,7 @@ export function AuthPortal({ initialTab = "login" }: AuthPortalProps) {
 
   function handleSwitchTab(tab: AuthTab) {
     setActiveTab(tab);
+    setPasswordConfirmation("");
     setErrorMessage(null);
     setPendingNotice(null);
   }
@@ -77,13 +80,20 @@ export function AuthPortal({ initialTab = "login" }: AuthPortalProps) {
     const trimmedEmail = email.trim();
 
     if (activeTab === "register") {
+      if (password !== passwordConfirmation) {
+        setPendingNotice(null);
+        setErrorMessage("As senhas não coincidem.");
+        return;
+      }
+
       await runAuthAction(async () => {
-        const result = await registerUser(trimmedEmail, password);
+        const result = await registerUser(trimmedEmail, password, passwordConfirmation);
         setPendingNotice(
           result.message ||
             "Cadastro realizado com sucesso! Seu acesso aguarda aprovação por um Admin.",
         );
         setPassword("");
+        setPasswordConfirmation("");
       }, "Erro de comunicação com o servidor. Tente novamente.");
       return;
     }
@@ -125,6 +135,8 @@ export function AuthPortal({ initialTab = "login" }: AuthPortalProps) {
   }
 
   const isRegister = activeTab === "register";
+  const passwordMismatch =
+    isRegister && passwordConfirmation.length > 0 && password !== passwordConfirmation;
 
   return (
     <div className="page-shell">
@@ -203,10 +215,37 @@ export function AuthPortal({ initialTab = "login" }: AuthPortalProps) {
                 onChange={(e) => setPassword(e.target.value)}
                 placeholder={isRegister ? "Mínimo de 8 caracteres" : "Sua senha"}
               />
-              {isRegister && (
+              {isRegister ? (
                 <span className="field-hint">Use pelo menos 8 caracteres.</span>
+              ) : (
+                <div className="auth-helper-row">
+                  <Link href="/esqueci-senha" className="text-link">
+                    Esqueci minha senha
+                  </Link>
+                </div>
               )}
             </div>
+
+            {isRegister && (
+              <div className="field">
+                <label htmlFor="auth-password-confirmation">Confirmar senha</label>
+                <input
+                  id="auth-password-confirmation"
+                  name="passwordConfirmation"
+                  type="password"
+                  autoComplete="new-password"
+                  minLength={8}
+                  required
+                  aria-invalid={passwordMismatch}
+                  value={passwordConfirmation}
+                  onChange={(e) => setPasswordConfirmation(e.target.value)}
+                  placeholder="Repita sua senha"
+                />
+                {passwordMismatch && (
+                  <span className="field-error">As senhas não coincidem.</span>
+                )}
+              </div>
+            )}
 
             <button type="submit" className="btn btn-primary" disabled={submitting}>
               {isRegister

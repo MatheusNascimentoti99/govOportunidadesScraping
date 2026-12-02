@@ -3,7 +3,7 @@ schemas.py – Schemas Pydantic para request/response da API com documentação 
 """
 from datetime import datetime
 from typing import List, Literal
-from pydantic import BaseModel, ConfigDict, EmailStr, Field, field_validator
+from pydantic import BaseModel, ConfigDict, EmailStr, Field, field_validator, model_validator
 
 
 UserRole = Literal["user", "admin"]
@@ -28,6 +28,12 @@ class RegisterRequest(BaseModel):
         description="Senha de acesso (entre 8 e 72 caracteres).",
         examples=["senha-segura-123"],
     )
+    password_confirmation: str = Field(
+        ...,
+        min_length=1,
+        description="Confirmação da senha de acesso.",
+        examples=["senha-segura-123"],
+    )
 
     @field_validator("password")
     @classmethod
@@ -35,6 +41,12 @@ class RegisterRequest(BaseModel):
         if len(v.encode("utf-8")) > 72:
             raise ValueError("A senha não pode exceder 72 bytes.")
         return v
+
+    @model_validator(mode="after")
+    def passwords_must_match(self) -> "RegisterRequest":
+        if self.password != self.password_confirmation:
+            raise ValueError("As senhas não coincidem.")
+        return self
 
 
 class UserResponse(BaseModel):
@@ -75,6 +87,26 @@ class LogoutResponse(BaseModel):
         ...,
         description="Mensagem confirmando o encerramento da sessão.",
         examples=["Sessão encerrada com sucesso."],
+    )
+
+
+class ForgotPasswordRequest(BaseModel):
+    """Schema para solicitação de link de recuperação de senha por e-mail."""
+    email: EmailStr = Field(
+        ...,
+        description="Endereço de e-mail do Usuário para envio do link de recuperação.",
+        examples=["usuario@exemplo.com"],
+    )
+
+
+class ForgotPasswordResponse(BaseModel):
+    """Resposta genérica após solicitação de recuperação de senha."""
+    message: str = Field(
+        ...,
+        description="Mensagem genérica de confirmação para evitar enumeração de e-mails.",
+        examples=[
+            "Se este e-mail estiver cadastrado, enviaremos as instruções de recuperação de senha."
+        ],
     )
 
 

@@ -27,6 +27,7 @@ describe("AuthPortal — Cadastro de Usuário", () => {
         expect(body).toEqual({
           email: "pesquisador@gov.br",
           password: "senha-segura-123",
+          password_confirmation: "senha-segura-123",
         });
         return jsonResponse(
           {
@@ -46,7 +47,8 @@ describe("AuthPortal — Cadastro de Usuário", () => {
 
     await user.click(await screen.findByRole("tab", { name: /solicitar acesso/i }));
     await user.type(screen.getByLabelText(/e-mail/i), "pesquisador@gov.br");
-    await user.type(screen.getByLabelText(/senha/i), "senha-segura-123");
+    await user.type(screen.getByLabelText(/^senha$/i), "senha-segura-123");
+    await user.type(screen.getByLabelText(/confirmar senha/i), "senha-segura-123");
     await user.click(screen.getByRole("button", { name: /solicitar cadastro/i }));
 
     const statusBanner = await screen.findByRole("status");
@@ -55,6 +57,33 @@ describe("AuthPortal — Cadastro de Usuário", () => {
     expect(fetchMock).toHaveBeenCalledWith(
       "/api/auth/register",
       expect.objectContaining({ method: "POST" }),
+    );
+  });
+
+  it("impede o envio e exibe mensagem clara quando a confirmação de senha não coincide", async () => {
+    const user = userEvent.setup();
+    const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      if (String(input) === "/api/auth/me") {
+        return jsonResponse({ detail: "Autenticação necessária." }, 401);
+      }
+      throw new Error(`Chamada inesperada: ${String(input)}`);
+    });
+
+    render(<AuthPortal initialTab="register" />);
+
+    await user.type(await screen.findByLabelText(/e-mail/i), "pesquisador@gov.br");
+    await user.type(screen.getByLabelText(/^senha$/i), "senha-segura-123");
+    await user.type(screen.getByLabelText(/confirmar senha/i), "senha-diferente-456");
+
+    expect(screen.getByText(/as senhas não coincidem/i)).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: /solicitar cadastro/i }));
+
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent(/as senhas não coincidem/i);
+    expect(fetchMock).not.toHaveBeenCalledWith(
+      "/api/auth/register",
+      expect.anything(),
     );
   });
 
@@ -74,7 +103,8 @@ describe("AuthPortal — Cadastro de Usuário", () => {
     render(<AuthPortal initialTab="register" />);
 
     await user.type(await screen.findByLabelText(/e-mail/i), "duplicado@gov.br");
-    await user.type(screen.getByLabelText(/senha/i), "senha-segura-123");
+    await user.type(screen.getByLabelText(/^senha$/i), "senha-segura-123");
+    await user.type(screen.getByLabelText(/confirmar senha/i), "senha-segura-123");
     await user.click(screen.getByRole("button", { name: /solicitar cadastro/i }));
 
     const alert = await screen.findByRole("alert");
@@ -174,6 +204,24 @@ describe("AuthPortal — Login e bloqueio por status", () => {
         credentials: "include",
       }),
     );
+  });
+
+  it("exibe o link Esqueci minha senha apontando para /esqueci-senha apenas na aba de login", async () => {
+    const user = userEvent.setup();
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      if (String(input) === "/api/auth/me") {
+        return jsonResponse({ detail: "Autenticação necessária." }, 401);
+      }
+      throw new Error(`Chamada inesperada: ${String(input)}`);
+    });
+
+    render(<AuthPortal initialTab="login" />);
+
+    const forgotLink = await screen.findByRole("link", { name: /esqueci minha senha/i });
+    expect(forgotLink).toHaveAttribute("href", "/esqueci-senha");
+
+    await user.click(screen.getByRole("tab", { name: /solicitar acesso/i }));
+    expect(screen.queryByRole("link", { name: /esqueci minha senha/i })).not.toBeInTheDocument();
   });
 });
 
