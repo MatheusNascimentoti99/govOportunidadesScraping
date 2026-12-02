@@ -58,7 +58,7 @@ tags_metadata = [
 app = FastAPI(
     title="GovOportunidades – API de Monitoramento de Editais",
     description="""
-API RESTful para cadastro e autenticação de **Usuários**, gestão de **Interesses** e disparo de **Notificações** de **Editais** governamentais coletados pelo crawler Scrapy.
+API RESTful para cadastro e autenticação de **Usuários**, gestão de **Interesses** e envio de **Notificações** de **Editais** governamentais coletados pelo crawler Scrapy.
 
 ### Autenticação
 * **Sessão Web**: JWT assinado armazenado em cookie `HttpOnly` emitido via `/api/auth/login`.

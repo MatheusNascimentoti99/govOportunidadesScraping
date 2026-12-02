@@ -42,6 +42,23 @@ async function parseErrorMessage(response: Response, fallback: string): Promise<
   return fallback;
 }
 
+async function apiRequest(
+  path: string,
+  init: RequestInit,
+  fallbackError: string,
+): Promise<Response> {
+  const response = await fetch(path, {
+    credentials: "include",
+    ...init,
+  });
+
+  if (!response.ok) {
+    const message = await parseErrorMessage(response, fallbackError);
+    throw new ApiError(message, response.status);
+  }
+  return response;
+}
+
 export async function fetchCurrentUser(): Promise<AuthenticatedUser | null> {
   const response = await fetch("/api/auth/me", {
     method: "GET",
@@ -59,43 +76,35 @@ export async function fetchCurrentUser(): Promise<AuthenticatedUser | null> {
 }
 
 export async function registerUser(email: string, password: string): Promise<RegisterResult> {
-  const response = await fetch("/api/auth/register", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    credentials: "include",
-    body: JSON.stringify({ email, password }),
-  });
-
-  if (!response.ok) {
-    const message = await parseErrorMessage(response, "Não foi possível concluir o cadastro.");
-    throw new ApiError(message, response.status);
-  }
+  const response = await apiRequest(
+    "/api/auth/register",
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ email, password }),
+    },
+    "Não foi possível concluir o cadastro.",
+  );
   return (await response.json()) as RegisterResult;
 }
 
 export async function loginUser(email: string, password: string): Promise<AuthenticatedUser> {
-  const response = await fetch("/api/auth/login", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    credentials: "include",
-    body: JSON.stringify({ email, password }),
-  });
-
-  if (!response.ok) {
-    const message = await parseErrorMessage(response, "Não foi possível realizar o login.");
-    throw new ApiError(message, response.status);
-  }
+  const response = await apiRequest(
+    "/api/auth/login",
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ email, password }),
+    },
+    "Não foi possível realizar o login.",
+  );
   return (await response.json()) as AuthenticatedUser;
 }
 
 export async function logoutUser(): Promise<void> {
-  const response = await fetch("/api/auth/logout", {
-    method: "POST",
-    credentials: "include",
-  });
-
-  if (!response.ok) {
-    const message = await parseErrorMessage(response, "Não foi possível encerrar a sessão.");
-    throw new ApiError(message, response.status);
-  }
+  await apiRequest(
+    "/api/auth/logout",
+    { method: "POST" },
+    "Não foi possível encerrar a sessão.",
+  );
 }

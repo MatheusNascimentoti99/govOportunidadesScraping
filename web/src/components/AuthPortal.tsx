@@ -9,6 +9,8 @@ import {
   registerUser,
   type AuthenticatedUser,
 } from "@/lib/auth-api";
+import { DashboardShell } from "./DashboardShell";
+import { TopBar } from "./TopBar";
 
 export type AuthTab = "login" | "register";
 
@@ -57,67 +59,48 @@ export function AuthPortal({ initialTab = "login" }: AuthPortalProps) {
     setPendingNotice(null);
   }
 
-  async function handleLoginSubmit(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
+  async function runAuthAction(action: () => Promise<void>, fallbackError: string) {
     setErrorMessage(null);
     setPendingNotice(null);
     setSubmitting(true);
-
     try {
-      const authenticated = await loginUser(email.trim(), password);
-      setUser(authenticated);
-      setPassword("");
+      await action();
     } catch (err) {
-      if (err instanceof ApiError) {
-        setErrorMessage(err.message);
-      } else {
-        setErrorMessage("Erro de comunicação com o servidor. Tente novamente.");
-      }
+      setErrorMessage(err instanceof ApiError ? err.message : fallbackError);
     } finally {
       setSubmitting(false);
     }
   }
 
-  async function handleRegisterSubmit(event: FormEvent<HTMLFormElement>) {
+  async function handleFormSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    setErrorMessage(null);
-    setPendingNotice(null);
-    setSubmitting(true);
+    const trimmedEmail = email.trim();
 
-    try {
-      const result = await registerUser(email.trim(), password);
-      setPendingNotice(
-        result.message ||
-          "Cadastro realizado com sucesso! Seu acesso aguarda aprovação por um Admin.",
-      );
-      setPassword("");
-    } catch (err) {
-      if (err instanceof ApiError) {
-        setErrorMessage(err.message);
-      } else {
-        setErrorMessage("Erro de comunicação com o servidor. Tente novamente.");
-      }
-    } finally {
-      setSubmitting(false);
+    if (activeTab === "register") {
+      await runAuthAction(async () => {
+        const result = await registerUser(trimmedEmail, password);
+        setPendingNotice(
+          result.message ||
+            "Cadastro realizado com sucesso! Seu acesso aguarda aprovação por um Admin.",
+        );
+        setPassword("");
+      }, "Erro de comunicação com o servidor. Tente novamente.");
+      return;
     }
+
+    await runAuthAction(async () => {
+      const authenticated = await loginUser(trimmedEmail, password);
+      setUser(authenticated);
+      setPassword("");
+    }, "Erro de comunicação com o servidor. Tente novamente.");
   }
 
   async function handleLogout() {
-    setErrorMessage(null);
-    setSubmitting(true);
-    try {
+    await runAuthAction(async () => {
       await logoutUser();
       setUser(null);
       setActiveTab("login");
-    } catch (err) {
-      if (err instanceof ApiError) {
-        setErrorMessage(err.message);
-      } else {
-        setErrorMessage("Não foi possível encerrar a sessão.");
-      }
-    } finally {
-      setSubmitting(false);
-    }
+    }, "Não foi possível encerrar a sessão.");
   }
 
   if (checkingSession) {
@@ -132,90 +115,29 @@ export function AuthPortal({ initialTab = "login" }: AuthPortalProps) {
 
   if (user) {
     return (
-      <div className="page-shell">
-        <header className="topbar">
-          <div className="topbar-inner">
-            <div className="brand">
-              <span className="brand-title">GovOportunidades</span>
-              <span className="brand-subtitle">Monitoramento inteligente de editais</span>
-            </div>
-            <div className="user-controls">
-              <span className="user-email">{user.email}</span>
-              <span className={user.role === "admin" ? "badge badge-admin" : "badge"}>
-                {user.role === "admin" ? "Admin" : "Usuário"}
-              </span>
-              <button
-                type="button"
-                className="btn btn-secondary"
-                onClick={handleLogout}
-                disabled={submitting}
-              >
-                {submitting ? "Saindo..." : "Sair"}
-              </button>
-            </div>
-          </div>
-        </header>
-
-        <main className="main-container">
-          {errorMessage && (
-            <div role="alert" className="alert alert-error">
-              {errorMessage}
-            </div>
-          )}
-
-          <div className="card">
-            <h1 className="panel-title">Painel do Usuário</h1>
-            <p className="panel-text">
-              Sessão ativa com proteção por cookie seguro. Utilize os módulos abaixo para
-              acompanhar o monitoramento de Editais do SIGEPE.
-            </p>
-          </div>
-
-          <div className="dashboard-grid">
-            <section className="card">
-              <h2 className="panel-title">Seus Interesses</h2>
-              <p className="panel-text">
-                Gerencie seus tópicos de pesquisa, descrições em linguagem natural e termos de
-                triagem para receber Notificações relevantes.
-              </p>
-            </section>
-
-            {user.role === "admin" && (
-              <section className="card">
-                <h2 className="panel-title">Administração de Usuários</h2>
-                <p className="panel-text">
-                  Acesso administrativo habilitado para aprovação, recusa e desativação de
-                  Usuários.
-                </p>
-              </section>
-            )}
-          </div>
-        </main>
-      </div>
+      <DashboardShell
+        user={user}
+        submitting={submitting}
+        errorMessage={errorMessage}
+        onLogout={handleLogout}
+      />
     );
   }
 
+  const isRegister = activeTab === "register";
+
   return (
     <div className="page-shell">
-      <header className="topbar">
-        <div className="topbar-inner">
-          <div className="brand">
-            <span className="brand-title">GovOportunidades</span>
-            <span className="brand-subtitle">
-              Monitoramento inteligente de editais do SIGEPE
-            </span>
-          </div>
-        </div>
-      </header>
+      <TopBar subtitle="Monitoramento inteligente de editais do SIGEPE" />
 
       <main className="main-center">
         <section className="card auth-card" aria-label="Acesso ao sistema">
           <div className="auth-header">
-            <h1>{activeTab === "login" ? "Acessar painel" : "Solicitar cadastro"}</h1>
+            <h1>{isRegister ? "Solicitar cadastro" : "Acessar painel"}</h1>
             <p>
-              {activeTab === "login"
-                ? "Entre com seu e-mail e senha para gerenciar seus Interesses."
-                : "Cadastre seu e-mail e senha. O acesso é liberado após aprovação por um Admin."}
+              {isRegister
+                ? "Cadastre seu e-mail e senha. O acesso é liberado após aprovação por um Admin."
+                : "Entre com seu e-mail e senha para gerenciar seus Interesses."}
             </p>
           </div>
 
@@ -223,7 +145,7 @@ export function AuthPortal({ initialTab = "login" }: AuthPortalProps) {
             <button
               type="button"
               role="tab"
-              aria-selected={activeTab === "login"}
+              aria-selected={!isRegister}
               className="tab-button"
               onClick={() => handleSwitchTab("login")}
             >
@@ -232,7 +154,7 @@ export function AuthPortal({ initialTab = "login" }: AuthPortalProps) {
             <button
               type="button"
               role="tab"
-              aria-selected={activeTab === "register"}
+              aria-selected={isRegister}
               className="tab-button"
               onClick={() => handleSwitchTab("register")}
             >
@@ -253,77 +175,49 @@ export function AuthPortal({ initialTab = "login" }: AuthPortalProps) {
             </div>
           )}
 
-          {activeTab === "register" ? (
-            <form className="form" onSubmit={handleRegisterSubmit}>
-              <div className="field">
-                <label htmlFor="auth-email">E-mail</label>
-                <input
-                  id="auth-email"
-                  name="email"
-                  type="email"
-                  autoComplete="email"
-                  required
-                  value={email}
-                  onChange={(e) => setEmail(e.target.value)}
-                  placeholder="seu.email@orgao.gov.br"
-                />
-              </div>
+          <form className="form" onSubmit={handleFormSubmit}>
+            <div className="field">
+              <label htmlFor="auth-email">E-mail</label>
+              <input
+                id="auth-email"
+                name="email"
+                type="email"
+                autoComplete="email"
+                required
+                value={email}
+                onChange={(e) => setEmail(e.target.value)}
+                placeholder="seu.email@orgao.gov.br"
+              />
+            </div>
 
-              <div className="field">
-                <label htmlFor="auth-password">Senha</label>
-                <input
-                  id="auth-password"
-                  name="password"
-                  type="password"
-                  autoComplete="new-password"
-                  minLength={8}
-                  required
-                  value={password}
-                  onChange={(e) => setPassword(e.target.value)}
-                  placeholder="Mínimo de 8 caracteres"
-                />
+            <div className="field">
+              <label htmlFor="auth-password">Senha</label>
+              <input
+                id="auth-password"
+                name="password"
+                type="password"
+                autoComplete={isRegister ? "new-password" : "current-password"}
+                minLength={isRegister ? 8 : undefined}
+                required
+                value={password}
+                onChange={(e) => setPassword(e.target.value)}
+                placeholder={isRegister ? "Mínimo de 8 caracteres" : "Sua senha"}
+              />
+              {isRegister && (
                 <span className="field-hint">Use pelo menos 8 caracteres.</span>
-              </div>
+              )}
+            </div>
 
-              <button type="submit" className="btn btn-primary" disabled={submitting}>
-                {submitting ? "Enviando..." : "Solicitar cadastro"}
-              </button>
-            </form>
-          ) : (
-            <form className="form" onSubmit={handleLoginSubmit}>
-              <div className="field">
-                <label htmlFor="auth-email">E-mail</label>
-                <input
-                  id="auth-email"
-                  name="email"
-                  type="email"
-                  autoComplete="email"
-                  required
-                  value={email}
-                  onChange={(e) => setEmail(e.target.value)}
-                  placeholder="seu.email@orgao.gov.br"
-                />
-              </div>
-
-              <div className="field">
-                <label htmlFor="auth-password">Senha</label>
-                <input
-                  id="auth-password"
-                  name="password"
-                  type="password"
-                  autoComplete="current-password"
-                  required
-                  value={password}
-                  onChange={(e) => setPassword(e.target.value)}
-                  placeholder="Sua senha"
-                />
-              </div>
-
-              <button type="submit" className="btn btn-primary" disabled={submitting}>
-                {submitting ? "Entrando..." : "Entrar"}
-              </button>
-            </form>
-          )}
+            <button type="submit" className="btn btn-primary" disabled={submitting}>
+              {isRegister
+                ? submitting
+                  ? "Enviando..."
+                  : "Solicitar cadastro"
+                : submitting
+                  ? "Entrando..."
+                  : "Entrar"}
+            </button>
+          </form>
         </section>
       </main>
     </div>

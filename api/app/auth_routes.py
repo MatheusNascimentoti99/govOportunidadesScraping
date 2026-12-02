@@ -6,10 +6,12 @@ from __future__ import annotations
 from fastapi import APIRouter, Depends, HTTPException, Response, status
 
 from .auth import (
+    AuthenticatedUser,
     clear_auth_cookie,
     create_access_token,
     get_current_user,
     hash_password,
+    normalize_email,
     set_auth_cookie,
     verify_password,
 )
@@ -49,7 +51,7 @@ _BLOCKED_STATUS_MESSAGES: dict[str, str] = {
     },
 )
 def register_user(body: RegisterRequest, conn=Depends(get_db)):
-    normalized_email = str(body.email).strip().lower()
+    normalized_email = normalize_email(str(body.email))
     password_hash = hash_password(body.password)
 
     with conn.cursor() as cur:
@@ -71,11 +73,9 @@ def register_user(body: RegisterRequest, conn=Depends(get_db)):
             detail="Este e-mail já está cadastrado.",
         )
 
+    user = AuthenticatedUser(id=row[0], email=row[1], role=row[2], status=row[3])
     return {
-        "id": row[0],
-        "email": row[1],
-        "role": row[2],
-        "status": row[3],
+        **user.to_dict(),
         "message": "Cadastro realizado com sucesso! Seu acesso aguarda aprovação por um Admin.",
     }
 
@@ -96,7 +96,7 @@ def register_user(body: RegisterRequest, conn=Depends(get_db)):
     },
 )
 def login_user(body: LoginRequest, response: Response, conn=Depends(get_db)):
-    normalized_email = str(body.email).strip().lower()
+    normalized_email = normalize_email(str(body.email))
 
     with conn.cursor() as cur:
         cur.execute(
@@ -116,10 +116,10 @@ def login_user(body: LoginRequest, response: Response, conn=Depends(get_db)):
             detail="E-mail ou senha inválidos.",
         )
 
-    user_id, email, _, role, user_status = row
-    if user_status != "active":
+    user = AuthenticatedUser(id=row[0], email=row[1], role=row[3], status=row[4])
+    if user.status != "active":
         detail = _BLOCKED_STATUS_MESSAGES.get(
-            user_status,
+            user.status,
             "Seu acesso não está habilitado no momento.",
         )
         raise HTTPException(
@@ -127,15 +127,9 @@ def login_user(body: LoginRequest, response: Response, conn=Depends(get_db)):
             detail=detail,
         )
 
-    token = create_access_token(user_id=user_id, email=email, role=role)
+    token = create_access_token(user_id=user.id, email=user.email, role=user.role)
     set_auth_cookie(response, token)
-
-    return {
-        "id": user_id,
-        "email": email,
-        "role": role,
-        "status": user_status,
-    }
+    return user.to_dict()
 
 
 @auth_router.get(
@@ -149,8 +143,8 @@ def login_user(body: LoginRequest, response: Response, conn=Depends(get_db)):
         503: {"description": "Serviço ou banco de dados indisponível.", "model": ErrorResponse},
     },
 )
-def get_me(current_user: dict = Depends(get_current_user)):
-    return current_user
+def get_me(current_user: AuthenticatedUser = Depends(get_current_user)):
+    return current_user.to_dict()
 
 
 @auth_router.post(

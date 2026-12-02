@@ -6,6 +6,7 @@ por um banco em memória compatível com a interface psycopg2 para a tabela `use
 """
 from __future__ import annotations
 
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from typing import Any
 
@@ -51,9 +52,11 @@ class FakeUsersCursor:
                 self._result = [(user["id"], user["email"], user["role"], user["status"])]
             return
 
-        if sql_upper.startswith("SELECT 1 FROM USERS WHERE EMAIL = %S"):
+        if sql_upper.startswith("SELECT ROLE, STATUS FROM USERS WHERE EMAIL = %S"):
             email = params[0]
-            self._result = [(1,)] if email in self._store.by_email else []
+            user = self._store.by_email.get(email)
+            if user:
+                self._result = [(user["role"], user["status"])]
             return
 
         if sql_upper.startswith("SELECT ID, EMAIL, PASSWORD_HASH, ROLE, STATUS FROM USERS WHERE EMAIL = %S"):
@@ -358,14 +361,8 @@ def test_me_rejects_user_disabled_after_login(client: TestClient, fake_db: FakeU
 # Slice 4: Bootstrap automático do Admin inicial na inicialização da API
 # ─────────────────────────────────────────────────────────────────────────────
 
-def test_startup_provisions_initial_admin_and_allows_immediate_login(
-    monkeypatch: pytest.MonkeyPatch,
-    auth_env: None,
-    fake_db: FakeUsersDB,
-):
-    monkeypatch.setenv("ADMIN_EMAIL", "Admin@Gov.br")
-    monkeypatch.setenv("ADMIN_PASSWORD", "admin-super-secreta-123")
-
+@contextmanager
+def _app_with_fake_db(fake_db: FakeUsersDB):
     from api.app.app import app
     from api.app.models import get_db
 
@@ -374,6 +371,20 @@ def test_startup_provisions_initial_admin_and_allows_immediate_login(
 
     app.dependency_overrides[get_db] = override_get_db
     try:
+        yield app
+    finally:
+        app.dependency_overrides.clear()
+
+
+def test_startup_provisions_initial_admin_and_allows_immediate_login(
+    monkeypatch: pytest.MonkeyPatch,
+    auth_env: None,
+    fake_db: FakeUsersDB,
+):
+    monkeypatch.setenv("ADMIN_EMAIL", "Admin@Gov.br")
+    monkeypatch.setenv("ADMIN_PASSWORD", "admin-super-secreta-123")
+
+    with _app_with_fake_db(fake_db) as app:
         with TestClient(app) as c:
             login_resp = c.post(
                 "/api/auth/login",
@@ -387,8 +398,6 @@ def test_startup_provisions_initial_admin_and_allows_immediate_login(
             me_resp = c.get("/api/auth/me")
             assert me_resp.status_code == 200
             assert me_resp.json()["role"] == "admin"
-    finally:
-        app.dependency_overrides.clear()
 
 
 def test_startup_admin_bootstrap_is_idempotent(
@@ -399,14 +408,7 @@ def test_startup_admin_bootstrap_is_idempotent(
     monkeypatch.setenv("ADMIN_EMAIL", "admin@gov.br")
     monkeypatch.setenv("ADMIN_PASSWORD", "admin-super-secreta-123")
 
-    from api.app.app import app
-    from api.app.models import get_db
-
-    def override_get_db():
-        yield fake_db
-
-    app.dependency_overrides[get_db] = override_get_db
-    try:
+    with _app_with_fake_db(fake_db) as app:
         with TestClient(app):
             pass
         with TestClient(app) as c:
@@ -417,7 +419,5 @@ def test_startup_admin_bootstrap_is_idempotent(
             )
             assert resp.status_code == 200
             assert resp.json()["role"] == "admin"
-    finally:
-        app.dependency_overrides.clear()
 
 

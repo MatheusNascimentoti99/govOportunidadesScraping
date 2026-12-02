@@ -1,8 +1,9 @@
 """
-auth.py – Helpers de hash de senha (bcrypt) e autenticação JWT em cookie HttpOnly.
+auth.py – Helpers de hash de senha (bcrypt), autenticação JWT em cookie HttpOnly e bootstrap do Admin.
 """
 from __future__ import annotations
 
+from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 import logging
 from typing import Any
@@ -12,6 +13,7 @@ import jwt
 from fastapi import Depends, HTTPException, Request, Response, status
 
 from .models import get_db
+from .schemas import UserRole, UserStatus
 from .settings import (
     AUTH_COOKIE_NAME,
     JWT_ALGORITHM,
@@ -24,10 +26,37 @@ from .settings import (
 
 logger = logging.getLogger("uvicorn.error")
 
+BCRYPT_MAX_PASSWORD_BYTES = 72
+
+
+@dataclass(frozen=True)
+class AuthenticatedUser:
+    """Representação tipada de um Usuário carregado do banco."""
+    id: int
+    email: str
+    role: UserRole
+    status: UserStatus
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "id": self.id,
+            "email": self.email,
+            "role": self.role,
+            "status": self.status,
+        }
+
+
+def normalize_email(email: str) -> str:
+    """Normaliza endereço de e-mail para comparação e persistência consistentes."""
+    return email.strip().lower()
+
 
 def hash_password(password: str) -> str:
     """Gera hash seguro de senha utilizando bcrypt."""
-    hashed = bcrypt.hashpw(password.encode("utf-8"), bcrypt.gensalt())
+    encoded = password.encode("utf-8")
+    if len(encoded) > BCRYPT_MAX_PASSWORD_BYTES:
+        raise ValueError(f"A senha excede o limite de {BCRYPT_MAX_PASSWORD_BYTES} bytes do bcrypt.")
+    hashed = bcrypt.hashpw(encoded, bcrypt.gensalt())
     return hashed.decode("utf-8")
 
 
@@ -111,7 +140,7 @@ def decode_access_token(token: str) -> dict[str, Any]:
     return payload
 
 
-def get_current_user(request: Request, conn=Depends(get_db)) -> dict[str, Any]:
+def get_current_user(request: Request, conn=Depends(get_db)) -> AuthenticatedUser:
     """Resolve o Usuário ativo a partir do cookie HttpOnly JWT."""
     token = request.cookies.get(AUTH_COOKIE_NAME)
     if not token:
@@ -141,33 +170,52 @@ def get_current_user(request: Request, conn=Depends(get_db)) -> dict[str, Any]:
         )
         row = cur.fetchone()
 
-    if not row or row[3] != "active":
+    if not row:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Sessão inválida ou Usuário inativo.",
         )
 
-    return {
-        "id": row[0],
-        "email": row[1],
-        "role": row[2],
-        "status": row[3],
-    }
+    user = AuthenticatedUser(id=row[0], email=row[1], role=row[2], status=row[3])
+    if user.status != "active":
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Sessão inválida ou Usuário inativo.",
+        )
+
+    return user
 
 
 def bootstrap_initial_admin(conn) -> bool:
     """Provisiona o Admin inicial a partir de ADMIN_EMAIL e ADMIN_PASSWORD de forma idempotente."""
-    admin_email = get_admin_email()
+    admin_email = normalize_email(get_admin_email())
     admin_password = get_admin_password()
     if not admin_email or not admin_password:
         return False
 
+    if len(admin_password.encode("utf-8")) > BCRYPT_MAX_PASSWORD_BYTES:
+        logger.error(
+            "ADMIN_PASSWORD excede o limite de %d bytes do bcrypt; Admin inicial não provisionado.",
+            BCRYPT_MAX_PASSWORD_BYTES,
+        )
+        return False
+
     with conn.cursor() as cur:
         cur.execute(
-            "SELECT 1 FROM users WHERE email = %s LIMIT 1",
+            "SELECT role, status FROM users WHERE email = %s LIMIT 1",
             (admin_email,),
         )
-        if cur.fetchone() is not None:
+        existing = cur.fetchone()
+        if existing is not None:
+            existing_role, existing_status = existing
+            if existing_role != "admin" or existing_status != "active":
+                logger.warning(
+                    "E-mail de ADMIN_EMAIL (%s) já existe com role=%s e status=%s; "
+                    "bootstrap ignorado para evitar sobrescrita silenciosa.",
+                    admin_email,
+                    existing_role,
+                    existing_status,
+                )
             return False
 
         password_hash = hash_password(admin_password)
