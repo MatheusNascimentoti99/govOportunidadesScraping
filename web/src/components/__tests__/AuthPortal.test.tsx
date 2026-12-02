@@ -120,7 +120,6 @@ describe("AuthPortal — Login e bloqueio por status", () => {
   it.each([
     ["pending", "Seu cadastro está pendente de aprovação por um Admin."],
     ["rejected", "Seu cadastro foi recusado por um Admin."],
-    ["disabled", "Seu acesso foi desativado por um Admin."],
   ])(
     "exibe explicação clara quando o login é bloqueado para Usuário com status %s",
     async (_status, detail) => {
@@ -171,7 +170,7 @@ describe("AuthPortal — Login e bloqueio por status", () => {
     expect(alert).toHaveTextContent(/inválidos/i);
   });
 
-  it("autentica Usuário ativo e exibe o painel autenticado", async () => {
+  it("autentica Usuário aprovado e exibe o painel autenticado sem menção a desativação", async () => {
     const user = userEvent.setup();
     const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
       const url = String(input);
@@ -183,7 +182,7 @@ describe("AuthPortal — Login e bloqueio por status", () => {
           id: 1,
           email: "admin@gov.br",
           role: "admin",
-          status: "active",
+          status: "approved",
         });
       }
       throw new Error(`Chamada inesperada: ${url}`);
@@ -197,6 +196,7 @@ describe("AuthPortal — Login e bloqueio por status", () => {
 
     expect(await screen.findByText("admin@gov.br")).toBeInTheDocument();
     expect(screen.getByText("Admin")).toBeInTheDocument();
+    expect(screen.queryByText(/desativação|desativado/i)).not.toBeInTheDocument();
     expect(fetchMock).toHaveBeenCalledWith(
       "/api/auth/login",
       expect.objectContaining({
@@ -257,7 +257,7 @@ describe("AuthPortal — Persistência de sessão e Logout", () => {
           id: 42,
           email: "pesquisadora@gov.br",
           role: "user",
-          status: "active",
+          status: "approved",
         });
       }
       throw new Error(`Chamada inesperada: ${String(input)}`);
@@ -279,7 +279,7 @@ describe("AuthPortal — Persistência de sessão e Logout", () => {
           id: 42,
           email: "pesquisadora@gov.br",
           role: "user",
-          status: "active",
+          status: "approved",
         });
       }
       if (url === "/api/auth/logout" && init?.method === "POST") {

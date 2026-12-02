@@ -4,7 +4,6 @@ import Link from "next/link";
 import { useEffect, useState } from "react";
 import {
   approveAdminUser,
-  disableAdminUser,
   fetchAdminUsers,
   rejectAdminUser,
   type AdminUser,
@@ -17,13 +16,12 @@ import {
 } from "@/lib/auth-api";
 import { TopBar } from "./TopBar";
 
-type AdminUserAction = "approve" | "reject" | "disable";
+type AdminUserAction = "approve" | "reject";
 
 const STATUS_META: Record<UserStatus, { label: string; className: string }> = {
   pending: { label: "Pendente", className: "status-badge status-pending" },
-  active: { label: "Ativo", className: "status-badge status-active" },
+  approved: { label: "Aprovado", className: "status-badge status-approved" },
   rejected: { label: "Recusado", className: "status-badge status-rejected" },
-  disabled: { label: "Desativado", className: "status-badge status-disabled" },
 };
 
 const ACTION_CONFIG: Record<
@@ -39,11 +37,7 @@ const ACTION_CONFIG: Record<
   },
   reject: {
     execute: rejectAdminUser,
-    successMessage: (email) => `Cadastro de ${email} recusado com sucesso.`,
-  },
-  disable: {
-    execute: disableAdminUser,
-    successMessage: (email) => `Usuário ${email} desativado com sucesso.`,
+    successMessage: (email) => `Usuário ${email} recusado com sucesso.`,
   },
 };
 
@@ -214,7 +208,7 @@ export function AdminPanel() {
           <div className="section-header">
             <h1 className="panel-title">Painel do Admin</h1>
             <p className="panel-text">
-              Aprove ou recuse cadastros pendentes e gerencie o acesso dos Usuários cadastrados.
+              Aprove ou recuse Usuários cadastrados para gerenciar o acesso ao sistema.
             </p>
           </div>
 
@@ -251,38 +245,31 @@ export function AdminPanel() {
                         </td>
                         <td>
                           <div className="row-actions">
-                            {item.status === "pending" && (
-                              <>
-                                <button
-                                  type="button"
-                                  className="btn btn-primary btn-sm"
-                                  disabled={isBusy}
-                                  onClick={() => handleUserAction(item, "approve")}
-                                >
-                                  Aprovar
-                                </button>
-                                <button
-                                  type="button"
-                                  className="btn btn-danger btn-sm"
-                                  disabled={isBusy}
-                                  onClick={() => handleUserAction(item, "reject")}
-                                >
-                                  Recusar
-                                </button>
-                              </>
-                            )}
-                            {item.status === "active" && !isSelf && (
-                              <button
-                                type="button"
-                                className="btn btn-secondary btn-sm"
-                                disabled={isBusy}
-                                onClick={() => handleUserAction(item, "disable")}
-                              >
-                                Desativar
-                              </button>
-                            )}
-                            {((item.status !== "pending" && item.status !== "active") || isSelf) && (
+                            {isSelf ? (
                               <span className="muted-action">—</span>
+                            ) : (
+                              <>
+                                {(item.status === "pending" || item.status === "rejected") && (
+                                  <button
+                                    type="button"
+                                    className="btn btn-primary btn-sm"
+                                    disabled={isBusy}
+                                    onClick={() => handleUserAction(item, "approve")}
+                                  >
+                                    Aprovar
+                                  </button>
+                                )}
+                                {(item.status === "pending" || item.status === "approved") && (
+                                  <button
+                                    type="button"
+                                    className="btn btn-danger btn-sm"
+                                    disabled={isBusy}
+                                    onClick={() => handleUserAction(item, "reject")}
+                                  >
+                                    Recusar
+                                  </button>
+                                )}
+                              </>
                             )}
                           </div>
                         </td>

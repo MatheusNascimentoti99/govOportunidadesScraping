@@ -35,7 +35,7 @@ def get_db() -> Generator:
 # ─────────────────────────────────────────────────────────────────────────────
 
 def _ensure_schema(conn) -> None:
-    """Cria tabelas se não existirem."""
+    """Cria tabelas se não existirem e migra idempotentemente o status de users."""
     with conn.cursor() as cur:
         cur.execute(
             """
@@ -46,7 +46,8 @@ def _ensure_schema(conn) -> None:
                 role          TEXT NOT NULL DEFAULT 'user'
                               CHECK (role IN ('user', 'admin')),
                 status        TEXT NOT NULL DEFAULT 'pending'
-                              CHECK (status IN ('pending', 'active', 'rejected', 'disabled')),
+                              CONSTRAINT users_status_check
+                              CHECK (status IN ('pending', 'approved', 'rejected')),
                 token_version INTEGER NOT NULL DEFAULT 0,
                 created_at    TIMESTAMPTZ NOT NULL DEFAULT NOW(),
                 updated_at    TIMESTAMPTZ NOT NULL DEFAULT NOW()
@@ -57,6 +58,29 @@ def _ensure_schema(conn) -> None:
             """
             ALTER TABLE users
             ADD COLUMN IF NOT EXISTS token_version INTEGER NOT NULL DEFAULT 0;
+            """
+        )
+        cur.execute(
+            """
+            ALTER TABLE users
+            DROP CONSTRAINT IF EXISTS users_status_check;
+            """
+        )
+        cur.execute(
+            """
+            UPDATE users
+            SET status = CASE status
+                WHEN 'active' THEN 'approved'
+                WHEN 'disabled' THEN 'rejected'
+            END
+            WHERE status IN ('active', 'disabled');
+            """
+        )
+        cur.execute(
+            """
+            ALTER TABLE users
+            ADD CONSTRAINT users_status_check
+            CHECK (status IN ('pending', 'approved', 'rejected'));
             """
         )
         cur.execute(

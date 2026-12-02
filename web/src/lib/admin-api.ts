@@ -12,7 +12,7 @@ export interface AdminUsersResponse {
 
 async function postAdminUserAction(
   userId: number,
-  action: "approve" | "reject" | "disable",
+  action: "approve" | "reject",
   fallbackError: string,
 ): Promise<AdminUser> {
   const response = await apiRequest(
@@ -39,8 +39,4 @@ export function approveAdminUser(userId: number): Promise<AdminUser> {
 
 export function rejectAdminUser(userId: number): Promise<AdminUser> {
   return postAdminUserAction(userId, "reject", "Não foi possível recusar o Usuário.");
-}
-
-export function disableAdminUser(userId: number): Promise<AdminUser> {
-  return postAdminUserAction(userId, "disable", "Não foi possível desativar o Usuário.");
 }

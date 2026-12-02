@@ -62,8 +62,7 @@ export function DashboardShell({
             <section className="card">
               <h2 className="panel-title">Administração de Usuários</h2>
               <p className="panel-text">
-                Acesso administrativo habilitado para aprovação, recusa e desativação de
-                Usuários.
+                Acesso administrativo habilitado para aprovar e recusar Usuários.
               </p>
               <div className="panel-actions">
                 <Link href="/admin" className="btn btn-primary">

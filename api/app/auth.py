@@ -162,7 +162,7 @@ def decode_access_token(token: str) -> dict[str, Any]:
 
 
 def get_current_user(request: Request, conn=Depends(get_db)) -> AuthenticatedUser:
-    """Resolve o Usuário ativo a partir do cookie HttpOnly JWT."""
+    """Resolve o Usuário aprovado a partir do cookie HttpOnly JWT."""
     token = request.cookies.get(AUTH_COOKIE_NAME)
     if not token:
         raise HTTPException(
@@ -205,15 +205,15 @@ def get_current_user(request: Request, conn=Depends(get_db)) -> AuthenticatedUse
     if not row:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Sessão inválida ou Usuário inativo.",
+            detail="Sessão inválida ou Usuário sem acesso aprovado.",
         )
 
     user = AuthenticatedUser(id=row[0], email=row[1], role=row[2], status=row[3])
     current_token_version = row[4] if row[4] is not None else 0
-    if user.status != "active" or raw_token_version != current_token_version:
+    if user.status != "approved" or raw_token_version != current_token_version:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Sessão inválida ou Usuário inativo.",
+            detail="Sessão inválida ou Usuário sem acesso aprovado.",
         )
 
     return user
@@ -251,7 +251,7 @@ def bootstrap_initial_admin(conn) -> bool:
         existing = cur.fetchone()
         if existing is not None:
             existing_role, existing_status = existing
-            if existing_role != "admin" or existing_status != "active":
+            if existing_role != "admin" or existing_status != "approved":
                 logger.warning(
                     "E-mail de ADMIN_EMAIL (%s) já existe com role=%s e status=%s; "
                     "bootstrap ignorado para evitar sobrescrita silenciosa.",
@@ -268,7 +268,7 @@ def bootstrap_initial_admin(conn) -> bool:
             VALUES (%s, %s, %s, %s)
             ON CONFLICT (email) DO NOTHING
             """,
-            (admin_email, password_hash, "admin", "active"),
+            (admin_email, password_hash, "admin", "approved"),
         )
         conn.commit()
     logger.info("Admin inicial provisionado para %s.", admin_email)

@@ -47,10 +47,9 @@ auth_router = APIRouter(prefix="/api/auth", tags=["Autenticação"])
 _BLOCKED_STATUS_MESSAGES: dict[str, str] = {
     "pending": "Seu cadastro está pendente de aprovação por um Admin.",
     "rejected": "Seu cadastro foi recusado por um Admin.",
-    "disabled": "Seu acesso foi desativado por um Admin.",
 }
 
-_PASSWORD_RESET_ELIGIBLE_STATUSES = {"active", "pending"}
+_PASSWORD_RESET_ELIGIBLE_STATUSES = {"approved", "pending"}
 _FORGOT_PASSWORD_GENERIC_MESSAGE = (
     "Se este e-mail estiver cadastrado, enviaremos as instruções de recuperação de senha."
 )
@@ -121,13 +120,13 @@ def register_user(body: RegisterRequest, conn=Depends(get_db)):
     response_model=UserResponse,
     summary="Autenticar Usuário",
     description=(
-        "Valida e-mail, senha e status do Usuário. Usuários ativos recebem um JWT assinado "
-        "em cookie HttpOnly; Usuários com status `pending`, `rejected` ou `disabled` recebem 403."
+        "Valida e-mail, senha e status do Usuário. Usuários aprovados recebem um JWT assinado "
+        "em cookie HttpOnly; Usuários com status `pending` ou `rejected` recebem 403."
     ),
     responses={
         200: {"description": "Login realizado com sucesso.", "model": UserResponse},
         401: {"description": "Credenciais inválidas.", "model": ErrorResponse},
-        403: {"description": "Usuário não está ativo (pendente, recusado ou desativado).", "model": ErrorResponse},
+        403: {"description": "Usuário não está aprovado (pendente ou recusado).", "model": ErrorResponse},
         503: {"description": "Serviço ou banco de dados indisponível.", "model": ErrorResponse},
     },
 )
@@ -153,7 +152,7 @@ def login_user(body: LoginRequest, response: Response, conn=Depends(get_db)):
         )
 
     user = AuthenticatedUser(id=row[0], email=row[1], role=row[3], status=row[4])
-    if user.status != "active":
+    if user.status != "approved":
         detail = _BLOCKED_STATUS_MESSAGES.get(
             user.status,
             "Seu acesso não está habilitado no momento.",
@@ -178,7 +177,7 @@ def login_user(body: LoginRequest, response: Response, conn=Depends(get_db)):
     "/me",
     response_model=UserResponse,
     summary="Consultar Usuário autenticado",
-    description="Retorna os dados do Usuário ativo autenticado pelo cookie HttpOnly.",
+    description="Retorna os dados do Usuário aprovado autenticado pelo cookie HttpOnly.",
     responses={
         200: {"description": "Sessão ativa retornada com sucesso.", "model": UserResponse},
         401: {"description": "Não autenticado ou sessão inválida.", "model": ErrorResponse},
@@ -208,7 +207,7 @@ def logout_user(response: Response):
     response_model=ForgotPasswordResponse,
     summary="Solicitar link de recuperação de senha por e-mail",
     description=(
-        "Emite um link único válido por 1 hora para Usuários `active`, Usuários `pending` "
+        "Emite um link único válido por 1 hora para Usuários `approved`, Usuários `pending` "
         "(mantendo o status pendente) e Admins. Retorna resposta genérica para evitar "
         "enumeração de e-mails e aplica cooldown de 60 segundos por Usuário no banco."
     ),
@@ -317,7 +316,7 @@ def forgot_password(body: ForgotPasswordRequest, conn=Depends(get_db)):
     summary="Validar token de redefinição de senha",
     description=(
         "Valida previamente via POST se o token de redefinição existe, não expirou, "
-        "não foi utilizado e pertence a um Usuário elegível (`active` ou `pending`)."
+        "não foi utilizado e pertence a um Usuário elegível (`approved` ou `pending`)."
     ),
     responses={
         200: {"description": "Token válido para redefinição.", "model": ResetPasswordValidateResponse},
@@ -390,7 +389,7 @@ def reset_password(body: ResetPasswordRequest, conn=Depends(get_db)):
               AND prt.token_hash = %s
               AND prt.used_at IS NULL
               AND prt.expires_at > %s
-              AND u.status IN ('active', 'pending')
+              AND u.status IN ('approved', 'pending')
             RETURNING prt.user_id, u.email
             """,
             (now, token_hash, now),
@@ -410,7 +409,7 @@ def reset_password(body: ResetPasswordRequest, conn=Depends(get_db)):
             SET password_hash = %s,
                 token_version = token_version + 1,
                 updated_at = NOW()
-            WHERE id = %s AND status IN ('active', 'pending')
+            WHERE id = %s AND status IN ('approved', 'pending')
             RETURNING id
             """,
             (new_password_hash, user_id),

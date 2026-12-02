@@ -115,11 +115,11 @@ class FakeUsersCursor:
             return
 
         if sql_upper.startswith(
-            "UPDATE USERS SET STATUS = %S, UPDATED_AT = NOW() WHERE ID = %S AND STATUS = %S RETURNING ID, EMAIL, ROLE, STATUS, CREATED_AT, UPDATED_AT"
+            "UPDATE USERS SET STATUS = %S, UPDATED_AT = NOW() WHERE ID = %S AND STATUS IN (%S, %S) RETURNING ID, EMAIL, ROLE, STATUS, CREATED_AT, UPDATED_AT"
         ):
-            new_status, user_id, expected_status = params
+            new_status, user_id, allowed_a, allowed_b = params
             user = self._store.by_id.get(user_id)
-            if user and user["status"] == expected_status:
+            if user and user["status"] in (allowed_a, allowed_b):
                 user["status"] = new_status
                 user["updated_at"] = datetime.now(timezone.utc)
                 self._result = [
@@ -132,6 +132,36 @@ class FakeUsersCursor:
                         user["updated_at"],
                     )
                 ]
+            return
+
+        if sql_upper.startswith(
+            "UPDATE USERS SET STATUS = %S, TOKEN_VERSION = TOKEN_VERSION + 1, UPDATED_AT = NOW() WHERE ID = %S AND STATUS IN (%S, %S) RETURNING ID, EMAIL, ROLE, STATUS, CREATED_AT, UPDATED_AT"
+        ):
+            new_status, user_id, allowed_a, allowed_b = params
+            user = self._store.by_id.get(user_id)
+            if user and user["status"] in (allowed_a, allowed_b):
+                user["status"] = new_status
+                user["token_version"] += 1
+                user["updated_at"] = datetime.now(timezone.utc)
+                self._result = [
+                    (
+                        user["id"],
+                        user["email"],
+                        user["role"],
+                        user["status"],
+                        user["created_at"],
+                        user["updated_at"],
+                    )
+                ]
+            return
+
+        if sql_upper.startswith(
+            "UPDATE PASSWORD_RESET_TOKENS SET USED_AT = %S WHERE USER_ID = %S AND USED_AT IS NULL"
+        ):
+            used_at, user_id = params
+            for token_row in self._store.password_reset_tokens:
+                if token_row["user_id"] == user_id and token_row["used_at"] is None:
+                    token_row["used_at"] = used_at
             return
 
         if sql_upper.startswith(
@@ -198,7 +228,7 @@ class FakeUsersCursor:
             return
 
         if sql_upper.startswith(
-            "UPDATE PASSWORD_RESET_TOKENS AS PRT SET USED_AT = %S FROM USERS AS U WHERE PRT.USER_ID = U.ID AND PRT.TOKEN_HASH = %S AND PRT.USED_AT IS NULL AND PRT.EXPIRES_AT > %S AND U.STATUS IN ('ACTIVE', 'PENDING') RETURNING PRT.USER_ID, U.EMAIL"
+            "UPDATE PASSWORD_RESET_TOKENS AS PRT SET USED_AT = %S FROM USERS AS U WHERE PRT.USER_ID = U.ID AND PRT.TOKEN_HASH = %S AND PRT.USED_AT IS NULL AND PRT.EXPIRES_AT > %S AND U.STATUS IN ('APPROVED', 'PENDING') RETURNING PRT.USER_ID, U.EMAIL"
         ):
             used_at, token_hash, now = params
             for token_row in self._store.password_reset_tokens:
@@ -210,18 +240,18 @@ class FakeUsersCursor:
                 if expires_at <= now:
                     continue
                 user = self._store.by_id.get(token_row["user_id"])
-                if user and user["status"] in ("active", "pending"):
+                if user and user["status"] in ("approved", "pending"):
                     token_row["used_at"] = used_at
                     self._result = [(user["id"], user["email"])]
                 break
             return
 
         if sql_upper.startswith(
-            "UPDATE USERS SET PASSWORD_HASH = %S, TOKEN_VERSION = TOKEN_VERSION + 1, UPDATED_AT = NOW() WHERE ID = %S AND STATUS IN ('ACTIVE', 'PENDING') RETURNING ID"
+            "UPDATE USERS SET PASSWORD_HASH = %S, TOKEN_VERSION = TOKEN_VERSION + 1, UPDATED_AT = NOW() WHERE ID = %S AND STATUS IN ('APPROVED', 'PENDING') RETURNING ID"
         ):
             password_hash, user_id = params
             user = self._store.by_id.get(user_id)
-            if user and user["status"] in ("active", "pending"):
+            if user and user["status"] in ("approved", "pending"):
                 user["password_hash"] = password_hash
                 user["token_version"] += 1
                 user["updated_at"] = datetime.now(timezone.utc)

@@ -7,7 +7,7 @@ from pydantic import BaseModel, ConfigDict, EmailStr, Field, field_validator, mo
 
 
 UserRole = Literal["user", "admin"]
-UserStatus = Literal["pending", "active", "rejected", "disabled"]
+UserStatus = Literal["pending", "approved", "rejected"]
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -59,7 +59,7 @@ class UserResponse(BaseModel):
     id: int = Field(..., examples=[1])
     email: EmailStr = Field(..., examples=["usuario@exemplo.com"])
     role: UserRole = Field(..., examples=["user"])
-    status: UserStatus = Field(..., examples=["active"])
+    status: UserStatus = Field(..., examples=["approved"])
 
 
 class RegisterResponse(UserResponse):

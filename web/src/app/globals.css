@@ -411,7 +411,7 @@ body {
   color: var(--warning-text);
 }
 
-.status-active {
+.status-approved {
   background: var(--success-bg);
   color: var(--success-text);
 }
@@ -419,11 +419,6 @@ body {
 .status-rejected {
   background: var(--danger-bg);
   color: var(--danger-text);
-}
-
-.status-disabled {
-  background: #e2e8f0;
-  color: #334155;
 }
 
 .row-actions {

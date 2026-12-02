@@ -1,5 +1,5 @@
 export type UserRole = "user" | "admin";
-export type UserStatus = "pending" | "active" | "rejected" | "disabled";
+export type UserStatus = "pending" | "approved" | "rejected";
 
 export interface AuthenticatedUser {
   id: number;

@@ -14,7 +14,7 @@ const SAMPLE_ADMIN = {
   id: 1,
   email: "admin@gov.br",
   role: "admin",
-  status: "active",
+  status: "approved",
 } as const;
 
 const SAMPLE_USERS = [
@@ -22,7 +22,7 @@ const SAMPLE_USERS = [
     id: 1,
     email: "admin@gov.br",
     role: "admin",
-    status: "active",
+    status: "approved",
     created_at: "2026-12-01T10:00:00+00:00",
     updated_at: "2026-12-01T10:00:00+00:00",
   },
@@ -36,9 +36,9 @@ const SAMPLE_USERS = [
   },
   {
     id: 3,
-    email: "ativo@gov.br",
+    email: "aprovado@gov.br",
     role: "user",
-    status: "active",
+    status: "approved",
     created_at: "2026-12-01T12:00:00+00:00",
     updated_at: "2026-12-01T12:00:00+00:00",
   },
@@ -49,14 +49,6 @@ const SAMPLE_USERS = [
     status: "rejected",
     created_at: "2026-12-01T13:00:00+00:00",
     updated_at: "2026-12-01T13:00:00+00:00",
-  },
-  {
-    id: 5,
-    email: "desativado@gov.br",
-    role: "user",
-    status: "disabled",
-    created_at: "2026-12-01T14:00:00+00:00",
-    updated_at: "2026-12-01T14:00:00+00:00",
   },
 ] as const;
 
@@ -108,7 +100,7 @@ describe("AdminPanel — Controle de acesso", () => {
           id: 2,
           email: "pesquisador@gov.br",
           role: "user",
-          status: "active",
+          status: "approved",
         });
       }
       throw new Error(`Chamada inesperada: ${url}`);
@@ -123,12 +115,12 @@ describe("AdminPanel — Controle de acesso", () => {
   });
 });
 
-describe("AdminPanel — Listagem de Usuários em todos os status", () => {
+describe("AdminPanel — Listagem de Usuários nos 3 status canônicos", () => {
   afterEach(() => {
     vi.restoreAllMocks();
   });
 
-  it("exibe Usuários em todos os status com ações compatíveis para cada estado", async () => {
+  it("exibe selos Pendente, Aprovado e Recusado com ações coerentes por linha e sem menção a desativação", async () => {
     mockAdminFetch();
 
     render(<AdminPanel />);
@@ -139,37 +131,39 @@ describe("AdminPanel — Listagem de Usuários em todos os status", () => {
     expect(within(pendingRow!).getByRole("button", { name: /^aprovar$/i })).toBeInTheDocument();
     expect(within(pendingRow!).getByRole("button", { name: /^recusar$/i })).toBeInTheDocument();
 
-    const activeRow = screen.getByText("ativo@gov.br").closest("tr");
-    expect(activeRow).not.toBeNull();
-    expect(within(activeRow!).getByText("Ativo")).toBeInTheDocument();
-    expect(within(activeRow!).getByRole("button", { name: /^desativar$/i })).toBeInTheDocument();
+    const approvedRow = screen.getByText("aprovado@gov.br").closest("tr");
+    expect(approvedRow).not.toBeNull();
+    expect(within(approvedRow!).getByText("Aprovado")).toBeInTheDocument();
+    expect(within(approvedRow!).getByRole("button", { name: /^recusar$/i })).toBeInTheDocument();
+    expect(within(approvedRow!).queryByRole("button", { name: /^aprovar$/i })).not.toBeInTheDocument();
 
     const selfAdminRow = screen.getByText("admin@gov.br", { selector: "td" }).closest("tr");
     expect(selfAdminRow).not.toBeNull();
-    expect(within(selfAdminRow!).queryByRole("button", { name: /desativar/i })).not.toBeInTheDocument();
+    expect(within(selfAdminRow!).getByText("Aprovado")).toBeInTheDocument();
+    expect(within(selfAdminRow!).queryByRole("button")).not.toBeInTheDocument();
+    expect(within(selfAdminRow!).getByText("—")).toBeInTheDocument();
 
     const rejectedRow = screen.getByText("recusado@gov.br").closest("tr");
     expect(rejectedRow).not.toBeNull();
     expect(within(rejectedRow!).getByText("Recusado")).toBeInTheDocument();
-    expect(within(rejectedRow!).queryByRole("button")).not.toBeInTheDocument();
+    expect(within(rejectedRow!).getByRole("button", { name: /^aprovar$/i })).toBeInTheDocument();
+    expect(within(rejectedRow!).queryByRole("button", { name: /^recusar$/i })).not.toBeInTheDocument();
 
-    const disabledRow = screen.getByText("desativado@gov.br").closest("tr");
-    expect(disabledRow).not.toBeNull();
-    expect(within(disabledRow!).getByText("Desativado")).toBeInTheDocument();
-    expect(within(disabledRow!).queryByRole("button")).not.toBeInTheDocument();
+    expect(screen.queryByText(/^ativo$/i)).not.toBeInTheDocument();
+    expect(screen.queryByText(/desativad|desativar|desativação/i)).not.toBeInTheDocument();
   });
 });
 
-describe("AdminPanel — Ações de aprovação, recusa e desativação", () => {
+describe("AdminPanel — Ações de aprovação e recusa", () => {
   afterEach(() => {
     vi.restoreAllMocks();
   });
 
-  it("aprova Usuário pendente e atualiza o status visivelmente para Ativo", async () => {
+  it("aprova Usuário pendente e atualiza o selo para Aprovado com botão Recusar", async () => {
     const user = userEvent.setup();
     const fetchMock = mockAdminFetch((url, init) => {
       if (url === "/api/admin/users/2/approve" && init?.method === "POST") {
-        return jsonResponse({ ...SAMPLE_USERS[1], status: "active" });
+        return jsonResponse({ ...SAMPLE_USERS[1], status: "approved" });
       }
     });
 
@@ -180,16 +174,16 @@ describe("AdminPanel — Ações de aprovação, recusa e desativação", () => 
 
     expect(await screen.findByRole("status")).toHaveTextContent(/pendente@gov\.br/i);
     const updatedRow = screen.getByText("pendente@gov.br").closest("tr");
-    expect(within(updatedRow!).getByText("Ativo")).toBeInTheDocument();
+    expect(within(updatedRow!).getByText("Aprovado")).toBeInTheDocument();
     expect(within(updatedRow!).queryByRole("button", { name: /^aprovar$/i })).not.toBeInTheDocument();
-    expect(within(updatedRow!).getByRole("button", { name: /^desativar$/i })).toBeInTheDocument();
+    expect(within(updatedRow!).getByRole("button", { name: /^recusar$/i })).toBeInTheDocument();
     expect(fetchMock).toHaveBeenCalledWith(
       "/api/admin/users/2/approve",
       expect.objectContaining({ method: "POST", credentials: "include" }),
     );
   });
 
-  it("recusa Usuário pendente e atualiza o status visivelmente para Recusado", async () => {
+  it("recusa Usuário pendente e atualiza o selo para Recusado com botão Aprovar", async () => {
     const user = userEvent.setup();
     const fetchMock = mockAdminFetch((url, init) => {
       if (url === "/api/admin/users/2/reject" && init?.method === "POST") {
@@ -205,54 +199,77 @@ describe("AdminPanel — Ações de aprovação, recusa e desativação", () => 
     expect(await screen.findByRole("status")).toHaveTextContent(/pendente@gov\.br/i);
     const updatedRow = screen.getByText("pendente@gov.br").closest("tr");
     expect(within(updatedRow!).getByText("Recusado")).toBeInTheDocument();
-    expect(within(updatedRow!).queryByRole("button")).not.toBeInTheDocument();
+    expect(within(updatedRow!).getByRole("button", { name: /^aprovar$/i })).toBeInTheDocument();
+    expect(within(updatedRow!).queryByRole("button", { name: /^recusar$/i })).not.toBeInTheDocument();
     expect(fetchMock).toHaveBeenCalledWith(
       "/api/admin/users/2/reject",
       expect.objectContaining({ method: "POST", credentials: "include" }),
     );
   });
 
-  it("desativa Usuário ativo e atualiza o status visivelmente para Desativado", async () => {
+  it("recusa Usuário já aprovado via /reject e atualiza o selo para Recusado com botão Aprovar", async () => {
     const user = userEvent.setup();
     const fetchMock = mockAdminFetch((url, init) => {
-      if (url === "/api/admin/users/3/disable" && init?.method === "POST") {
-        return jsonResponse({ ...SAMPLE_USERS[2], status: "disabled" });
+      if (url === "/api/admin/users/3/reject" && init?.method === "POST") {
+        return jsonResponse({ ...SAMPLE_USERS[2], status: "rejected" });
       }
     });
 
     render(<AdminPanel />);
 
-    const activeRow = (await screen.findByText("ativo@gov.br")).closest("tr");
-    await user.click(within(activeRow!).getByRole("button", { name: /^desativar$/i }));
+    const approvedRow = (await screen.findByText("aprovado@gov.br")).closest("tr");
+    await user.click(within(approvedRow!).getByRole("button", { name: /^recusar$/i }));
 
-    expect(await screen.findByRole("status")).toHaveTextContent(/ativo@gov\.br/i);
-    const updatedRow = screen.getByText("ativo@gov.br").closest("tr");
-    expect(within(updatedRow!).getByText("Desativado")).toBeInTheDocument();
-    expect(within(updatedRow!).queryByRole("button")).not.toBeInTheDocument();
+    expect(await screen.findByRole("status")).toHaveTextContent(/aprovado@gov\.br/i);
+    const updatedRow = screen.getByText("aprovado@gov.br").closest("tr");
+    expect(within(updatedRow!).getByText("Recusado")).toBeInTheDocument();
+    expect(within(updatedRow!).getByRole("button", { name: /^aprovar$/i })).toBeInTheDocument();
+    expect(within(updatedRow!).queryByRole("button", { name: /^recusar$/i })).not.toBeInTheDocument();
     expect(fetchMock).toHaveBeenCalledWith(
-      "/api/admin/users/3/disable",
+      "/api/admin/users/3/reject",
       expect.objectContaining({ method: "POST", credentials: "include" }),
     );
   });
 
-  it("exibe erro claro quando a API recusa a transição de status", async () => {
+  it("aprova Usuário já recusado via /approve e atualiza o selo para Aprovado com botão Recusar", async () => {
     const user = userEvent.setup();
-    mockAdminFetch((url, init) => {
-      if (url === "/api/admin/users/2/approve" && init?.method === "POST") {
-        return jsonResponse(
-          { detail: "Apenas Usuários com status pendente podem ser aprovados." },
-          409,
-        );
+    const fetchMock = mockAdminFetch((url, init) => {
+      if (url === "/api/admin/users/4/approve" && init?.method === "POST") {
+        return jsonResponse({ ...SAMPLE_USERS[3], status: "approved" });
       }
     });
 
     render(<AdminPanel />);
 
-    const pendingRow = (await screen.findByText("pendente@gov.br")).closest("tr");
-    await user.click(within(pendingRow!).getByRole("button", { name: /^aprovar$/i }));
+    const rejectedRow = (await screen.findByText("recusado@gov.br")).closest("tr");
+    await user.click(within(rejectedRow!).getByRole("button", { name: /^aprovar$/i }));
+
+    expect(await screen.findByRole("status")).toHaveTextContent(/recusado@gov\.br/i);
+    const updatedRow = screen.getByText("recusado@gov.br").closest("tr");
+    expect(within(updatedRow!).getByText("Aprovado")).toBeInTheDocument();
+    expect(within(updatedRow!).getByRole("button", { name: /^recusar$/i })).toBeInTheDocument();
+    expect(within(updatedRow!).queryByRole("button", { name: /^aprovar$/i })).not.toBeInTheDocument();
+    expect(fetchMock).toHaveBeenCalledWith(
+      "/api/admin/users/4/approve",
+      expect.objectContaining({ method: "POST", credentials: "include" }),
+    );
+  });
+
+  it("exibe erro claro quando a API retorna 409 Conflict na transição de status", async () => {
+    const user = userEvent.setup();
+    mockAdminFetch((url, init) => {
+      if (url === "/api/admin/users/4/approve" && init?.method === "POST") {
+        return jsonResponse({ detail: "Este Usuário já está aprovado." }, 409);
+      }
+    });
+
+    render(<AdminPanel />);
+
+    const rejectedRow = (await screen.findByText("recusado@gov.br")).closest("tr");
+    await user.click(within(rejectedRow!).getByRole("button", { name: /^aprovar$/i }));
 
     const alert = await screen.findByRole("alert");
-    expect(alert).toHaveTextContent(/apenas usuários com status pendente/i);
-    expect(within(pendingRow!).getByText("Pendente")).toBeInTheDocument();
+    expect(alert).toHaveTextContent(/este usuário já está aprovado/i);
+    expect(within(rejectedRow!).getByText("Recusado")).toBeInTheDocument();
   });
 });

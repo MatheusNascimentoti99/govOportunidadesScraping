@@ -44,7 +44,7 @@ tags_metadata = [
     },
     {
         "name": "Administração",
-        "description": "Gestão de Usuários por Admin: listagem, aprovação, recusa e desativação.",
+        "description": "Gestão do Status do Usuário por Admin: listagem, aprovação e recusa.",
     },
     {
         "name": "Interno - Scraper",

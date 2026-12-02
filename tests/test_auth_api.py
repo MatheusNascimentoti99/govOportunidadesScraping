@@ -153,36 +153,27 @@ def test_login_blocks_pending_user_with_clear_message(client: TestClient):
     assert "access_token" not in resp.cookies
 
 
-@pytest.mark.parametrize(
-    ("user_status", "expected_fragment"),
-    [
-        ("rejected", "recusado"),
-        ("disabled", "desativado"),
-    ],
-)
-def test_login_blocks_rejected_and_disabled_users(
+def test_login_blocks_rejected_user_with_clear_message(
     client: TestClient,
     fake_db: FakeUsersDB,
-    user_status: str,
-    expected_fragment: str,
 ):
     reg = client.post(
         "/api/auth/register",
         json={
-            "email": f"{user_status}@exemplo.com",
+            "email": "rejected@exemplo.com",
             "password": "senha-segura-123",
             "password_confirmation": "senha-segura-123",
         },
     )
     assert reg.status_code == 201
-    fake_db.by_email[f"{user_status}@exemplo.com"]["status"] = user_status
+    fake_db.by_email["rejected@exemplo.com"]["status"] = "rejected"
 
     resp = client.post(
         "/api/auth/login",
-        json={"email": f"{user_status}@exemplo.com", "password": "senha-segura-123"},
+        json={"email": "rejected@exemplo.com", "password": "senha-segura-123"},
     )
     assert resp.status_code == 403
-    assert expected_fragment in resp.json()["detail"].lower()
+    assert "recusado" in resp.json()["detail"].lower()
     assert "access_token" not in resp.cookies
 
 
@@ -203,26 +194,26 @@ def test_login_rejects_wrong_password_even_for_pending_user(client: TestClient):
     assert "inválidos" in resp.json()["detail"].lower()
 
 
-def test_login_active_user_sets_httponly_jwt_cookie(client: TestClient, fake_db: FakeUsersDB):
+def test_login_approved_user_sets_httponly_jwt_cookie(client: TestClient, fake_db: FakeUsersDB):
     client.post(
         "/api/auth/register",
         json={
-            "email": "Ativo@Exemplo.com",
+            "email": "Aprovado@Exemplo.com",
             "password": "senha-segura-123",
             "password_confirmation": "senha-segura-123",
         },
     )
-    fake_db.by_email["ativo@exemplo.com"]["status"] = "active"
+    fake_db.by_email["aprovado@exemplo.com"]["status"] = "approved"
 
     resp = client.post(
         "/api/auth/login",
-        json={"email": "ativo@exemplo.com", "password": "senha-segura-123"},
+        json={"email": "aprovado@exemplo.com", "password": "senha-segura-123"},
     )
     assert resp.status_code == 200
     data = resp.json()
-    assert data["email"] == "ativo@exemplo.com"
+    assert data["email"] == "aprovado@exemplo.com"
     assert data["role"] == "user"
-    assert data["status"] == "active"
+    assert data["status"] == "approved"
 
     set_cookie_header = resp.headers.get("set-cookie", "")
     assert "access_token=" in set_cookie_header
@@ -251,7 +242,7 @@ def test_me_returns_authenticated_user_after_login_and_clears_on_logout(
             "password_confirmation": "senha-segura-123",
         },
     )
-    fake_db.by_email["sessao@exemplo.com"]["status"] = "active"
+    fake_db.by_email["sessao@exemplo.com"]["status"] = "approved"
 
     login_resp = client.post(
         "/api/auth/login",
@@ -263,7 +254,7 @@ def test_me_returns_authenticated_user_after_login_and_clears_on_logout(
     assert me_resp.status_code == 200
     assert me_resp.json()["email"] == "sessao@exemplo.com"
     assert me_resp.json()["role"] == "user"
-    assert me_resp.json()["status"] == "active"
+    assert me_resp.json()["status"] == "approved"
 
     logout_resp = client.post("/api/auth/logout")
     assert logout_resp.status_code == 200
@@ -279,7 +270,7 @@ def test_me_rejects_tampered_cookie(client: TestClient):
     assert resp.status_code == 401
 
 
-def test_me_rejects_user_disabled_after_login(client: TestClient, fake_db: FakeUsersDB):
+def test_me_rejects_user_rejected_after_login(client: TestClient, fake_db: FakeUsersDB):
     client.post(
         "/api/auth/register",
         json={
@@ -288,7 +279,7 @@ def test_me_rejects_user_disabled_after_login(client: TestClient, fake_db: FakeU
             "password_confirmation": "senha-segura-123",
         },
     )
-    fake_db.by_email["revogado@exemplo.com"]["status"] = "active"
+    fake_db.by_email["revogado@exemplo.com"]["status"] = "approved"
 
     login_resp = client.post(
         "/api/auth/login",
@@ -296,10 +287,11 @@ def test_me_rejects_user_disabled_after_login(client: TestClient, fake_db: FakeU
     )
     assert login_resp.status_code == 200
 
-    fake_db.by_email["revogado@exemplo.com"]["status"] = "disabled"
+    fake_db.by_email["revogado@exemplo.com"]["status"] = "rejected"
 
     me_resp = client.get("/api/auth/me")
     assert me_resp.status_code == 401
+    assert "inativo" not in me_resp.json()["detail"].lower()
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -338,7 +330,7 @@ def test_startup_provisions_initial_admin_and_allows_immediate_login(
             assert login_resp.status_code == 200
             assert login_resp.json()["email"] == "admin@gov.br"
             assert login_resp.json()["role"] == "admin"
-            assert login_resp.json()["status"] == "active"
+            assert login_resp.json()["status"] == "approved"
 
             me_resp = c.get("/api/auth/me")
             assert me_resp.status_code == 200
@@ -388,9 +380,9 @@ def _decode_reset_email(smtp_mock: MagicMock) -> tuple[str, list[str], str, str]
 @pytest.mark.parametrize(
     ("role", "user_status"),
     [
-        ("user", "active"),
+        ("user", "approved"),
         ("user", "pending"),
-        ("admin", "active"),
+        ("admin", "approved"),
     ],
 )
 def test_forgot_password_sends_reset_link_and_stores_sha256_hash_for_eligible_users(
@@ -438,7 +430,7 @@ def test_forgot_password_sends_reset_link_and_stores_sha256_hash_for_eligible_us
     assert fake_db.by_email[email]["status"] == user_status
 
 
-@pytest.mark.parametrize("ineligible_status", ["rejected", "disabled", None])
+@pytest.mark.parametrize("ineligible_status", ["rejected", None])
 def test_forgot_password_returns_generic_200_without_token_or_email_for_ineligible_or_unknown(
     client: TestClient,
     fake_db: FakeUsersDB,
@@ -470,7 +462,7 @@ def test_forgot_password_respects_60s_cooldown_and_returns_generic_200(
         email="cooldown@gov.br",
         password_hash=hash_password("senha-segura-123"),
         role="user",
-        status="active",
+        status="approved",
     )
 
     with patch("smtplib.SMTP") as first_smtp:
@@ -495,7 +487,7 @@ def test_forgot_password_after_cooldown_invalidates_previous_open_tokens(
         email="reemissao@gov.br",
         password_hash=hash_password("senha-segura-123"),
         role="user",
-        status="active",
+        status="approved",
     )
     old_created = datetime.now(timezone.utc) - timedelta(seconds=90)
     old_token = fake_db.add_password_reset_token(
@@ -526,7 +518,7 @@ def test_forgot_password_returns_503_and_invalidates_new_token_when_smtp_fails(
         email="falhasmtp@gov.br",
         password_hash=hash_password("senha-segura-123"),
         role="user",
-        status="active",
+        status="approved",
     )
 
     with patch("smtplib.SMTP", side_effect=OSError("SMTP unreachable")):
@@ -580,7 +572,7 @@ def _issue_reset_token_via_api(client: TestClient, email: str) -> str:
     return match.group(1)
 
 
-@pytest.mark.parametrize("user_status", ["active", "pending"])
+@pytest.mark.parametrize("user_status", ["approved", "pending"])
 def test_validate_reset_token_accepts_valid_token_for_eligible_users(
     client: TestClient,
     fake_db: FakeUsersDB,
@@ -617,7 +609,7 @@ def test_validate_reset_token_rejects_expired_token(client: TestClient, fake_db:
         email="expirado@gov.br",
         password_hash=hash_password("senha-antiga-123"),
         role="user",
-        status="active",
+        status="approved",
     )
     expired_at = datetime.now(timezone.utc) - timedelta(minutes=1)
     fake_db.add_password_reset_token(
@@ -638,7 +630,7 @@ def test_validate_reset_token_rejects_already_used_token(client: TestClient, fak
         email="usado@gov.br",
         password_hash=hash_password("senha-antiga-123"),
         role="user",
-        status="active",
+        status="approved",
     )
     now = datetime.now(timezone.utc)
     fake_db.add_password_reset_token(
@@ -655,21 +647,19 @@ def test_validate_reset_token_rejects_already_used_token(client: TestClient, fak
     assert "inválido" in resp.json()["detail"].lower()
 
 
-@pytest.mark.parametrize("blocked_status", ["rejected", "disabled"])
-def test_validate_reset_token_rejects_user_blocked_after_issuance(
+def test_validate_reset_token_rejects_user_rejected_after_issuance(
     client: TestClient,
     fake_db: FakeUsersDB,
-    blocked_status: str,
 ):
-    email = f"bloqueado.{blocked_status}@gov.br"
+    email = "bloqueado.rejected@gov.br"
     fake_db.add_user(
         email=email,
         password_hash=hash_password("senha-antiga-123"),
         role="user",
-        status="active",
+        status="approved",
     )
     raw_token = _issue_reset_token_via_api(client, email)
-    fake_db.by_email[email]["status"] = blocked_status
+    fake_db.by_email[email]["status"] = "rejected"
 
     resp = client.post("/api/auth/reset-password/validate", json={"token": raw_token})
 
@@ -690,7 +680,7 @@ def test_reset_password_updates_password_consumes_token_and_does_not_auto_login(
         email=email,
         password_hash=hash_password("senha-antiga-123"),
         role="user",
-        status="active",
+        status="approved",
     )
     raw_token = _issue_reset_token_via_api(client, email)
 
@@ -769,7 +759,7 @@ def test_reset_password_preserves_pending_status(client: TestClient, fake_db: Fa
     assert "pendente" in login_while_pending.json()["detail"].lower()
 
     # Após aprovação por um Admin, consegue entrar com a nova senha
-    fake_db.by_email[email]["status"] = "active"
+    fake_db.by_email[email]["status"] = "approved"
     login_after_approval = client.post(
         "/api/auth/login",
         json={"email": email, "password": "nova-senha-pendente-456"},
@@ -806,7 +796,7 @@ def test_reset_password_accepts_utf8_byte_boundaries_8_and_72(
         email=email,
         password_hash=hash_password("senha-antiga-123"),
         role="user",
-        status="active",
+        status="approved",
     )
     raw_token = _issue_reset_token_via_api(client, email)
 
@@ -828,22 +818,20 @@ def test_reset_password_accepts_utf8_byte_boundaries_8_and_72(
     assert login_resp.status_code == 200
 
 
-@pytest.mark.parametrize("blocked_status", ["rejected", "disabled"])
-def test_reset_password_rejects_blocked_user_and_keeps_password_unchanged(
+def test_reset_password_rejects_rejected_user_and_keeps_password_unchanged(
     client: TestClient,
     fake_db: FakeUsersDB,
-    blocked_status: str,
 ):
-    email = f"reset.bloqueado.{blocked_status}@gov.br"
+    email = "reset.bloqueado.rejected@gov.br"
     original_hash = hash_password("senha-antiga-123")
     fake_db.add_user(
         email=email,
         password_hash=original_hash,
         role="user",
-        status="active",
+        status="approved",
     )
     raw_token = _issue_reset_token_via_api(client, email)
-    fake_db.by_email[email]["status"] = blocked_status
+    fake_db.by_email[email]["status"] = "rejected"
 
     resp = client.post(
         "/api/auth/reset-password",
@@ -863,7 +851,7 @@ def test_reset_password_rejects_expired_token(client: TestClient, fake_db: FakeU
         email="reset.expirado@gov.br",
         password_hash=hash_password("senha-antiga-123"),
         role="user",
-        status="active",
+        status="approved",
     )
     expired_at = datetime.now(timezone.utc) - timedelta(seconds=10)
     fake_db.add_password_reset_token(
@@ -910,7 +898,7 @@ def test_reset_password_invalidates_prior_and_legacy_jwts_and_allows_new_login(
         email=email,
         password_hash=hash_password("senha-antiga-123"),
         role="user",
-        status="active",
+        status="approved",
     )
 
     login_before = client.post(
@@ -982,7 +970,7 @@ def test_me_rejects_jwt_with_malformed_token_version(
         email="tv.invalido@gov.br",
         password_hash=hash_password("senha-antiga-123"),
         role="user",
-        status="active",
+        status="approved",
     )
     now = datetime.now(timezone.utc)
     token = jwt.encode(
@@ -1014,7 +1002,7 @@ def test_reset_password_sends_confirmation_email_on_success(
         email=email,
         password_hash=hash_password("senha-antiga-123"),
         role="user",
-        status="active",
+        status="approved",
     )
     raw_token = _issue_reset_token_via_api(client, email)
 
@@ -1045,7 +1033,7 @@ def test_reset_password_succeeds_best_effort_when_confirmation_email_fails(
         email=email,
         password_hash=hash_password("senha-antiga-123"),
         role="user",
-        status="active",
+        status="approved",
     )
     raw_token = _issue_reset_token_via_api(client, email)
 
@@ -1082,7 +1070,7 @@ def test_reset_password_succeeds_best_effort_when_smtp_unconfigured(
         email=email,
         password_hash=hash_password("senha-antiga-123"),
         role="user",
-        status="active",
+        status="approved",
     )
     raw_token = _issue_reset_token_via_api(client, email)
 

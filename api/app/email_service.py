@@ -35,7 +35,7 @@ def _send_plain_text_email(smtp, recipient: str, subject: str, body: str) -> Non
 
 
 def send_registration_decision_email(email: str, decision: RegistrationDecision) -> None:
-    """Envia e-mail SMTP comunicando aprovação ou recusa do cadastro de um Usuário."""
+    """Envia e-mail SMTP best-effort comunicando aprovação ou recusa do acesso de um Usuário."""
     smtp = get_smtp_config()
     if not smtp.is_configured:
         logger.warning(
@@ -47,23 +47,22 @@ def send_registration_decision_email(email: str, decision: RegistrationDecision)
 
     if decision == "approved":
         panel_url = f"{get_frontend_url()}/login"
-        subject = "Seu cadastro no GovOportunidades foi aprovado"
+        subject = "Seu acesso no GovOportunidades foi aprovado"
         body = (
             "Olá!\n\n"
-            "Seu cadastro no GovOportunidades foi aprovado por um Admin.\n"
-            "Você já pode acessar o painel web para gerenciar seus Interesses e acompanhar "
+            "Seu acesso ao GovOportunidades foi aprovado por um Admin.\n"
+            "Você já pode fazer login no painel web para gerenciar seus Interesses e acompanhar "
             "Editais relevantes:\n\n"
             f"{panel_url}\n\n"
             "Equipe GovOportunidades"
         )
     else:
-        subject = "Atualização sobre seu cadastro no GovOportunidades"
+        subject = "Atualização sobre seu acesso no GovOportunidades"
         body = (
             "Olá!\n\n"
-            "Informamos que sua solicitação de cadastro no GovOportunidades foi recusada "
-            "por um Admin.\n\n"
-            "Caso considere que houve algum engano, entre em contato com a administração "
-            "do sistema.\n\n"
+            "Informamos que seu acesso ao GovOportunidades foi recusado por um Admin.\n\n"
+            "Caso considere que houve algum engano ou queira solicitar revisão, entre em contato "
+            "com a administração do sistema.\n\n"
             "Equipe GovOportunidades"
         )
 
