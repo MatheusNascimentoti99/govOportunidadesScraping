@@ -110,6 +110,70 @@ class ForgotPasswordResponse(BaseModel):
     )
 
 
+class ResetPasswordValidateRequest(BaseModel):
+    """Schema para validação prévia de token de redefinição de senha via POST."""
+    token: str = Field(
+        default="",
+        description="Token único recebido no link de recuperação de senha.",
+        examples=["token-secreto-url-safe"],
+    )
+
+
+class ResetPasswordValidateResponse(BaseModel):
+    """Confirmação de que o token de redefinição está apto para uso."""
+    valid: bool = Field(..., examples=[True])
+    message: str = Field(
+        ...,
+        description="Mensagem confirmando que o link de redefinição é válido.",
+        examples=["Link de redefinição válido."],
+    )
+
+
+class ResetPasswordRequest(BaseModel):
+    """Schema para conclusão da redefinição de senha com token único."""
+    token: str = Field(
+        default="",
+        description="Token único recebido no link de recuperação de senha.",
+        examples=["token-secreto-url-safe"],
+    )
+    password: str = Field(
+        ...,
+        min_length=8,
+        max_length=72,
+        description="Nova senha de acesso (entre 8 e 72 bytes UTF-8).",
+        examples=["nova-senha-segura-456"],
+    )
+    password_confirmation: str = Field(
+        ...,
+        min_length=1,
+        description="Confirmação da nova senha de acesso.",
+        examples=["nova-senha-segura-456"],
+    )
+
+    @field_validator("password")
+    @classmethod
+    def password_within_bcrypt_byte_limit(cls, v: str) -> str:
+        byte_len = len(v.encode("utf-8"))
+        if byte_len < 8 or byte_len > 72:
+            raise ValueError("A senha deve ter entre 8 e 72 bytes UTF-8.")
+        return v
+
+    @model_validator(mode="after")
+    def passwords_must_match(self) -> "ResetPasswordRequest":
+        if self.password != self.password_confirmation:
+            raise ValueError("As senhas não coincidem.")
+        return self
+
+
+class ResetPasswordResponse(BaseModel):
+    """Confirmação de conclusão da redefinição de senha."""
+    message: str = Field(
+        ...,
+        description="Mensagem confirmando que a senha foi redefinida.",
+        examples=["Senha redefinida com sucesso. Faça login com sua nova senha."],
+    )
+
+
 # ─────────────────────────────────────────────────────────────────────────────
 # Administração de Usuários
 # ─────────────────────────────────────────────────────────────────────────────

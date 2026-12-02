@@ -16,11 +16,16 @@ from .auth import (
     generate_password_reset_token,
     get_current_user,
     hash_password,
+    hash_password_reset_token,
     normalize_email,
     set_auth_cookie,
     verify_password,
 )
-from .email_service import EmailDeliveryError, send_password_reset_email
+from .email_service import (
+    EmailDeliveryError,
+    send_password_changed_email,
+    send_password_reset_email,
+)
 from .models import get_db
 from .schemas import (
     ErrorResponse,
@@ -30,6 +35,10 @@ from .schemas import (
     LogoutResponse,
     RegisterRequest,
     RegisterResponse,
+    ResetPasswordRequest,
+    ResetPasswordResponse,
+    ResetPasswordValidateRequest,
+    ResetPasswordValidateResponse,
     UserResponse,
 )
 
@@ -44,6 +53,9 @@ _BLOCKED_STATUS_MESSAGES: dict[str, str] = {
 _PASSWORD_RESET_ELIGIBLE_STATUSES = {"active", "pending"}
 _FORGOT_PASSWORD_GENERIC_MESSAGE = (
     "Se este e-mail estiver cadastrado, enviaremos as instruções de recuperação de senha."
+)
+_INVALID_RESET_TOKEN_MESSAGE = (
+    "Este link de redefinição de senha é inválido ou expirou. Solicite um novo link."
 )
 
 
@@ -114,7 +126,7 @@ def login_user(body: LoginRequest, response: Response, conn=Depends(get_db)):
     with conn.cursor() as cur:
         cur.execute(
             """
-            SELECT id, email, password_hash, role, status
+            SELECT id, email, password_hash, role, status, token_version
             FROM users
             WHERE email = %s
             LIMIT 1
@@ -140,7 +152,13 @@ def login_user(body: LoginRequest, response: Response, conn=Depends(get_db)):
             detail=detail,
         )
 
-    token = create_access_token(user_id=user.id, email=user.email, role=user.role)
+    token_version = row[5] if row[5] is not None else 0
+    token = create_access_token(
+        user_id=user.id,
+        email=user.email,
+        role=user.role,
+        token_version=token_version,
+    )
     set_auth_cookie(response, token)
     return user.to_dict()
 
@@ -280,3 +298,134 @@ def forgot_password(body: ForgotPasswordRequest, conn=Depends(get_db)):
         conn.commit()
 
     return {"message": _FORGOT_PASSWORD_GENERIC_MESSAGE}
+
+
+@auth_router.post(
+    "/reset-password/validate",
+    response_model=ResetPasswordValidateResponse,
+    summary="Validar token de redefinição de senha",
+    description=(
+        "Valida previamente via POST se o token de redefinição existe, não expirou, "
+        "não foi utilizado e pertence a um Usuário elegível (`active` ou `pending`)."
+    ),
+    responses={
+        200: {"description": "Token válido para redefinição.", "model": ResetPasswordValidateResponse},
+        400: {"description": "Token ausente, inválido, expirado, usado ou Usuário bloqueado.", "model": ErrorResponse},
+        503: {"description": "Banco de dados indisponível.", "model": ErrorResponse},
+    },
+)
+def validate_reset_password_token(body: ResetPasswordValidateRequest, conn=Depends(get_db)):
+    raw_token = body.token.strip()
+    if not raw_token:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=_INVALID_RESET_TOKEN_MESSAGE,
+        )
+
+    token_hash = hash_password_reset_token(raw_token)
+    with conn.cursor() as cur:
+        cur.execute(
+            """
+            SELECT prt.id, prt.expires_at, prt.used_at, u.status
+            FROM password_reset_tokens AS prt
+            JOIN users AS u ON u.id = prt.user_id
+            WHERE prt.token_hash = %s
+            LIMIT 1
+            """,
+            (token_hash,),
+        )
+        row = cur.fetchone()
+
+    if not row:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=_INVALID_RESET_TOKEN_MESSAGE,
+        )
+
+    _token_id, expires_at, used_at, user_status = row
+    if expires_at.tzinfo is None:
+        expires_at = expires_at.replace(tzinfo=timezone.utc)
+
+    now = datetime.now(timezone.utc)
+    if used_at is not None or expires_at <= now or user_status not in _PASSWORD_RESET_ELIGIBLE_STATUSES:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=_INVALID_RESET_TOKEN_MESSAGE,
+        )
+
+    return {"valid": True, "message": "Link de redefinição válido."}
+
+
+@auth_router.post(
+    "/reset-password",
+    response_model=ResetPasswordResponse,
+    summary="Concluir redefinição de senha",
+    description=(
+        "Consome atomicamente o token único de recuperação, atualiza a senha do Usuário "
+        "(preservando status `pending` quando aplicável) e retorna confirmação sem login automático."
+    ),
+    responses={
+        200: {"description": "Senha redefinida com sucesso.", "model": ResetPasswordResponse},
+        400: {"description": "Token ausente, inválido, expirado, usado ou Usuário bloqueado.", "model": ErrorResponse},
+        422: {"description": "Nova senha inválida ou confirmação divergente."},
+        503: {"description": "Banco de dados indisponível.", "model": ErrorResponse},
+    },
+)
+def reset_password(body: ResetPasswordRequest, conn=Depends(get_db)):
+    raw_token = body.token.strip()
+    if not raw_token:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=_INVALID_RESET_TOKEN_MESSAGE,
+        )
+
+    token_hash = hash_password_reset_token(raw_token)
+    new_password_hash = hash_password(body.password)
+    now = datetime.now(timezone.utc)
+
+    with conn.cursor() as cur:
+        cur.execute(
+            """
+            UPDATE password_reset_tokens AS prt
+            SET used_at = %s
+            FROM users AS u
+            WHERE prt.user_id = u.id
+              AND prt.token_hash = %s
+              AND prt.used_at IS NULL
+              AND prt.expires_at > %s
+              AND u.status IN ('active', 'pending')
+            RETURNING prt.user_id, u.email
+            """,
+            (now, token_hash, now),
+        )
+        consumed = cur.fetchone()
+        if not consumed:
+            conn.rollback()
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=_INVALID_RESET_TOKEN_MESSAGE,
+            )
+
+        user_id, user_email = consumed
+        cur.execute(
+            """
+            UPDATE users
+            SET password_hash = %s,
+                token_version = token_version + 1,
+                updated_at = NOW()
+            WHERE id = %s AND status IN ('active', 'pending')
+            RETURNING id
+            """,
+            (new_password_hash, user_id),
+        )
+        updated_user = cur.fetchone()
+        if not updated_user:
+            conn.rollback()
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=_INVALID_RESET_TOKEN_MESSAGE,
+            )
+        conn.commit()
+
+    send_password_changed_email(user_email)
+    return {"message": "Senha redefinida com sucesso. Faça login com sua nova senha."}

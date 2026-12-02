@@ -17,9 +17,13 @@ export type AuthTab = "login" | "register";
 
 interface AuthPortalProps {
   initialTab?: AuthTab;
+  initialSuccessNotice?: string | null;
 }
 
-export function AuthPortal({ initialTab = "login" }: AuthPortalProps) {
+export function AuthPortal({
+  initialTab = "login",
+  initialSuccessNotice = null,
+}: AuthPortalProps) {
   const [activeTab, setActiveTab] = useState<AuthTab>(initialTab);
   const [user, setUser] = useState<AuthenticatedUser | null>(null);
   const [checkingSession, setCheckingSession] = useState<boolean>(true);
@@ -30,6 +34,7 @@ export function AuthPortal({ initialTab = "login" }: AuthPortalProps) {
   const [submitting, setSubmitting] = useState<boolean>(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [pendingNotice, setPendingNotice] = useState<string | null>(null);
+  const [successNotice, setSuccessNotice] = useState<string | null>(initialSuccessNotice);
 
   useEffect(() => {
     let active = true;
@@ -60,11 +65,13 @@ export function AuthPortal({ initialTab = "login" }: AuthPortalProps) {
     setPasswordConfirmation("");
     setErrorMessage(null);
     setPendingNotice(null);
+    setSuccessNotice(null);
   }
 
   async function runAuthAction(action: () => Promise<void>, fallbackError: string) {
     setErrorMessage(null);
     setPendingNotice(null);
+    setSuccessNotice(null);
     setSubmitting(true);
     try {
       await action();
@@ -177,6 +184,12 @@ export function AuthPortal({ initialTab = "login" }: AuthPortalProps) {
           {errorMessage && (
             <div role="alert" className="alert alert-error">
               {errorMessage}
+            </div>
+          )}
+
+          {successNotice && (
+            <div role="status" className="alert alert-success">
+              {successNotice}
             </div>
           )}
 

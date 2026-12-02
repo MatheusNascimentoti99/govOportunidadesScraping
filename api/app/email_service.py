@@ -103,3 +103,44 @@ def send_password_reset_email(email: str, reset_token: str) -> None:
     except Exception as exc:
         logger.error("Erro ao enviar e-mail de recuperação de senha para %s: %s", email, exc)
         raise EmailDeliveryError("Falha ao enviar e-mail de recuperação de senha.") from exc
+
+
+def send_password_changed_email(email: str) -> None:
+    """Envia e-mail transacional best-effort avisando que a senha do Usuário foi alterada."""
+    smtp = get_smtp_config()
+    if not smtp.is_configured:
+        logger.warning(
+            "Credenciais SMTP não configuradas. E-mail de confirmação de alteração de senha não enviado para %s.",
+            email,
+        )
+        return
+
+    login_url = f"{get_frontend_url()}/login"
+    subject = "Sua senha no GovOportunidades foi alterada"
+    body = (
+        "Olá!\n\n"
+        "Informamos que a senha do seu acesso no GovOportunidades foi alterada com sucesso "
+        "e todas as sessões anteriores foram encerradas.\n\n"
+        f"Para entrar novamente, acesse:\n{login_url}\n\n"
+        "Se você não reconhece esta alteração, entre em contato com a administração do sistema "
+        "imediatamente.\n\n"
+        "Equipe GovOportunidades"
+    )
+
+    msg = MIMEText(body, "plain", "utf-8")
+    msg["Subject"] = subject
+    msg["From"] = smtp.sender
+    msg["To"] = email
+
+    try:
+        with smtplib.SMTP(smtp.host, smtp.port, timeout=15) as server:
+            server.ehlo()
+            server.starttls()
+            server.login(smtp.user, smtp.password)
+            server.sendmail(smtp.sender, [email], msg.as_string())
+    except Exception as exc:
+        logger.error(
+            "Erro ao enviar e-mail de confirmação de alteração de senha para %s: %s",
+            email,
+            exc,
+        )
