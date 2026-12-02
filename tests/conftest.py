@@ -3,7 +3,7 @@ Fixtures e banco em memória compartilhados para testes HTTP da API.
 """
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from email import message_from_string
 from email.header import decode_header
 import re
@@ -42,6 +42,43 @@ def issue_reset_token_via_api(client: TestClient, email: str) -> str:
     )
     assert match is not None
     return match.group(1)
+
+
+def login_as(
+    client: TestClient,
+    fake_db: "FakeUsersDB",
+    *,
+    email: str,
+    role: str = "user",
+    status: str = "approved",
+    password: str = "senha-segura-123",
+) -> dict[str, Any]:
+    """Garante a existência do Usuário no FakeUsersDB e autentica via POST /api/auth/login."""
+    from api.app.auth import hash_password
+
+    user = fake_db.by_email.get(email)
+    if user is None:
+        user = fake_db.add_user(
+            email=email,
+            password_hash=hash_password(password),
+            role=role,
+            status=status,
+        )
+    resp = client.post("/api/auth/login", json={"email": email, "password": password})
+    assert resp.status_code == 200
+    return user
+
+
+def _interest_row(interest: dict[str, Any]) -> tuple[Any, ...]:
+    return (
+        interest["id"],
+        interest["title"],
+        interest["description"],
+        list(interest["triage_terms"]),
+        interest["status"],
+        interest["created_at"],
+        interest["updated_at"],
+    )
 
 
 class FakeUsersCursor:
@@ -272,6 +309,80 @@ class FakeUsersCursor:
                 self._result = [(user["id"],)]
             return
 
+        if sql_upper.startswith(
+            "SELECT ID, TITLE, DESCRIPTION, TRIAGE_TERMS, STATUS, CREATED_AT, UPDATED_AT FROM INTERESTS WHERE USER_ID = %S ORDER BY ID DESC"
+        ):
+            user_id = params[0]
+            matching = sorted(
+                (i for i in self._store.interests.values() if i["user_id"] == user_id),
+                key=lambda i: i["id"],
+                reverse=True,
+            )
+            self._result = [_interest_row(i) for i in matching]
+            return
+
+        if sql_upper.startswith(
+            "INSERT INTO INTERESTS (USER_ID, TITLE, DESCRIPTION, TRIAGE_TERMS, STATUS) VALUES (%S, %S, %S, %S, 'ACTIVE') RETURNING ID, TITLE, DESCRIPTION, TRIAGE_TERMS, STATUS, CREATED_AT, UPDATED_AT"
+        ):
+            user_id, title, description, triage_terms = params
+            interest = self._store.add_interest(
+                user_id=user_id,
+                title=title,
+                description=description,
+                triage_terms=list(triage_terms),
+                status="active",
+            )
+            self._result = [_interest_row(interest)]
+            return
+
+        if sql_upper.startswith(
+            "SELECT ID, TITLE, DESCRIPTION, TRIAGE_TERMS, STATUS, CREATED_AT, UPDATED_AT FROM INTERESTS WHERE ID = %S AND USER_ID = %S"
+        ):
+            interest_id, user_id = params
+            interest = self._store.interests.get(interest_id)
+            if interest and interest["user_id"] == user_id:
+                self._result = [_interest_row(interest)]
+            return
+
+        if sql_upper.startswith(
+            "UPDATE INTERESTS SET TITLE = %S, DESCRIPTION = %S, TRIAGE_TERMS = %S, UPDATED_AT = GREATEST(CLOCK_TIMESTAMP(), UPDATED_AT + INTERVAL '1 MICROSECOND') WHERE ID = %S AND USER_ID = %S RETURNING ID, TITLE, DESCRIPTION, TRIAGE_TERMS, STATUS, CREATED_AT, UPDATED_AT"
+        ):
+            title, description, triage_terms, interest_id, user_id = params
+            interest = self._store.interests.get(interest_id)
+            if interest and interest["user_id"] == user_id:
+                interest["title"] = title
+                interest["description"] = description
+                interest["triage_terms"] = list(triage_terms)
+                interest["updated_at"] = self._store._next_updated_at(interest["updated_at"])
+                self._result = [_interest_row(interest)]
+            return
+
+        if sql_upper.startswith(
+            "UPDATE INTERESTS SET STATUS = %S, UPDATED_AT = GREATEST(CLOCK_TIMESTAMP(), UPDATED_AT + INTERVAL '1 MICROSECOND') WHERE ID = %S AND USER_ID = %S AND STATUS = %S RETURNING ID, TITLE, DESCRIPTION, TRIAGE_TERMS, STATUS, CREATED_AT, UPDATED_AT"
+        ):
+            new_status, interest_id, user_id, expected_status = params
+            interest = self._store.interests.get(interest_id)
+            if interest and interest["user_id"] == user_id and interest["status"] == expected_status:
+                interest["status"] = new_status
+                interest["updated_at"] = self._store._next_updated_at(interest["updated_at"])
+                self._result = [_interest_row(interest)]
+            return
+
+        if sql_upper.startswith("SELECT ID FROM INTERESTS WHERE ID = %S AND USER_ID = %S"):
+            interest_id, user_id = params
+            interest = self._store.interests.get(interest_id)
+            if interest and interest["user_id"] == user_id:
+                self._result = [(interest["id"],)]
+            return
+
+        if sql_upper.startswith("DELETE FROM INTERESTS WHERE ID = %S AND USER_ID = %S RETURNING ID"):
+            interest_id, user_id = params
+            interest = self._store.interests.get(interest_id)
+            if interest and interest["user_id"] == user_id:
+                del self._store.interests[interest_id]
+                self._result = [(interest_id,)]
+            return
+
         raise NotImplementedError(f"Query não suportada pelo FakeUsersCursor: {sql}")
 
     def fetchone(self) -> tuple[Any, ...] | None:
@@ -287,9 +398,41 @@ class FakeUsersDB:
     def __init__(self) -> None:
         self._next_id = 1
         self._next_reset_token_id = 1
+        self._next_interest_id = 1
         self.by_id: dict[int, dict[str, Any]] = {}
         self.by_email: dict[str, dict[str, Any]] = {}
         self.password_reset_tokens: list[dict[str, Any]] = []
+        self.interests: dict[int, dict[str, Any]] = {}
+
+    def _next_updated_at(self, previous: datetime) -> datetime:
+        now = datetime.now(timezone.utc)
+        if now <= previous:
+            return previous + timedelta(microseconds=1)
+        return now
+
+    def add_interest(
+        self,
+        *,
+        user_id: int,
+        title: str,
+        description: str,
+        triage_terms: list[str] | None = None,
+        status: str = "active",
+    ) -> dict[str, Any]:
+        now = datetime.now(timezone.utc)
+        interest = {
+            "id": self._next_interest_id,
+            "user_id": user_id,
+            "title": title,
+            "description": description,
+            "triage_terms": list(triage_terms or []),
+            "status": status,
+            "created_at": now,
+            "updated_at": now,
+        }
+        self._next_interest_id += 1
+        self.interests[interest["id"]] = interest
+        return interest
 
     def add_password_reset_token(
         self,

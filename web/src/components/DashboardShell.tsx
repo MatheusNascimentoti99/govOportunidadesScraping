@@ -1,5 +1,6 @@
 import Link from "next/link";
 import type { AuthenticatedUser } from "@/lib/auth-api";
+import { InterestsPanel } from "./InterestsPanel";
 import { TopBar } from "./TopBar";
 
 interface DashboardShellProps {
@@ -49,14 +50,8 @@ export function DashboardShell({
           </p>
         </div>
 
-        <div className="dashboard-grid">
-          <section className="card">
-            <h2 className="panel-title">Seus Interesses</h2>
-            <p className="panel-text">
-              Gerencie seus tópicos de pesquisa, descrições em linguagem natural e termos de
-              triagem para receber Notificações relevantes.
-            </p>
-          </section>
+        <div className="dashboard-stack">
+          <InterestsPanel />
 
           {user.role === "admin" && (
             <section className="card">

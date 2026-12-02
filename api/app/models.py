@@ -142,6 +142,28 @@ def _ensure_schema(conn) -> None:
         )
         cur.execute(
             """
+            CREATE TABLE IF NOT EXISTS interests (
+                id           SERIAL PRIMARY KEY,
+                user_id      INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                title        TEXT NOT NULL,
+                description  TEXT NOT NULL,
+                triage_terms TEXT[] NOT NULL DEFAULT '{}'::TEXT[],
+                status       TEXT NOT NULL DEFAULT 'active'
+                             CONSTRAINT interests_status_check
+                             CHECK (status IN ('active', 'paused')),
+                created_at   TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                updated_at   TIMESTAMPTZ NOT NULL DEFAULT NOW()
+            );
+            """
+        )
+        cur.execute(
+            """
+            CREATE INDEX IF NOT EXISTS idx_interests_user_id
+                ON interests (user_id, id DESC);
+            """
+        )
+        cur.execute(
+            """
             CREATE TABLE IF NOT EXISTS subscribers (
                 id                SERIAL PRIMARY KEY,
                 email             TEXT NOT NULL UNIQUE,

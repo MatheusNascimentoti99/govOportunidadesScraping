@@ -185,6 +185,9 @@ describe("AuthPortal — Login e bloqueio por status", () => {
           status: "approved",
         });
       }
+      if (url === "/api/interests") {
+        return jsonResponse({ interests: [], total: 0 });
+      }
       throw new Error(`Chamada inesperada: ${url}`);
     });
 
@@ -260,6 +263,9 @@ describe("AuthPortal — Persistência de sessão e Logout", () => {
           status: "approved",
         });
       }
+      if (String(input) === "/api/interests") {
+        return jsonResponse({ interests: [], total: 0 });
+      }
       throw new Error(`Chamada inesperada: ${String(input)}`);
     });
 
@@ -284,6 +290,9 @@ describe("AuthPortal — Persistência de sessão e Logout", () => {
       }
       if (url === "/api/auth/logout" && init?.method === "POST") {
         return jsonResponse({ message: "Sessão encerrada com sucesso." });
+      }
+      if (url === "/api/interests") {
+        return jsonResponse({ interests: [], total: 0 });
       }
       throw new Error(`Chamada inesperada: ${url}`);
     });

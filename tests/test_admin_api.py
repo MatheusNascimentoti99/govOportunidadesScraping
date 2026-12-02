@@ -12,7 +12,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from api.app.auth import hash_password
-from tests.conftest import FakeUsersDB, decode_sent_email, issue_reset_token_via_api
+from tests.conftest import FakeUsersDB, decode_sent_email, issue_reset_token_via_api, login_as
 
 
 def _login_as(
@@ -24,17 +24,7 @@ def _login_as(
     status: str = "approved",
     password: str = "senha-segura-123",
 ) -> dict:
-    user = fake_db.by_email.get(email)
-    if user is None:
-        user = fake_db.add_user(
-            email=email,
-            password_hash=hash_password(password),
-            role=role,
-            status=status,
-        )
-    resp = client.post("/api/auth/login", json={"email": email, "password": password})
-    assert resp.status_code == 200
-    return user
+    return login_as(client, fake_db, email=email, role=role, status=status, password=password)
 
 
 # ─────────────────────────────────────────────────────────────────────────────

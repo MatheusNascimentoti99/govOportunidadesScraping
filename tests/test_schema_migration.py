@@ -218,3 +218,22 @@ def test_ensure_schema_migrates_legacy_statuses_in_required_order_and_skips_ddl_
         {"pending", "approved", "rejected"},
     )
     assert conn.commits == 2
+
+
+def test_ensure_schema_creates_interests_table_with_active_and_paused_status_check():
+    conn = SchemaMigrationFakeConnection(users_table_exists=False)
+
+    _ensure_schema(conn)
+
+    create_interests_sql = next(
+        sql
+        for sql in conn.executed_sql
+        if sql.upper().startswith("CREATE TABLE IF NOT EXISTS INTERESTS")
+    )
+    assert _extract_status_check_values(create_interests_sql) == {"active", "paused"}
+    assert "REFERENCES USERS(ID) ON DELETE CASCADE" in create_interests_sql.upper()
+    assert any(
+        "CREATE INDEX IF NOT EXISTS IDX_INTERESTS_USER_ID" in sql.upper()
+        for sql in conn.executed_sql
+    )
+

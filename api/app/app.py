@@ -8,6 +8,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from .admin_routes import admin_router
 from .auth import bootstrap_initial_admin
 from .auth_routes import auth_router
+from .interest_routes import interests_router
 from .models import get_db
 from .routes import router
 from .settings import get_admin_email, get_admin_password, get_frontend_url
@@ -41,6 +42,10 @@ tags_metadata = [
     {
         "name": "Autenticação",
         "description": "Cadastro de Usuários, login com sessão em cookie HttpOnly, consulta de sessão e logout.",
+    },
+    {
+        "name": "Interesses",
+        "description": "Gestão de Interesses do Usuário autenticado: criação, listagem, edição, pausa, reativação e exclusão.",
     },
     {
         "name": "Administração",
@@ -90,6 +95,7 @@ app.add_middleware(
 )
 
 app.include_router(auth_router)
+app.include_router(interests_router)
 app.include_router(admin_router)
 app.include_router(router)
 

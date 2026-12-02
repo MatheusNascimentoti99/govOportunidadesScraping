@@ -8,6 +8,7 @@ from pydantic import BaseModel, ConfigDict, EmailStr, Field, field_validator, mo
 
 UserRole = Literal["user", "admin"]
 UserStatus = Literal["pending", "approved", "rejected"]
+InterestStatus = Literal["active", "paused"]
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -177,6 +178,128 @@ class AdminUsersListResponse(BaseModel):
     total: int = Field(
         ...,
         description="Total de Usuários cadastrados.",
+        examples=[1],
+    )
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Gestão de Interesses do Usuário
+# ─────────────────────────────────────────────────────────────────────────────
+
+MAX_TRIAGE_TERMS = 50
+MAX_TRIAGE_TERM_LENGTH = 100
+
+
+class _InterestPayloadBase(BaseModel):
+    """Base compartilhada para criação e edição de um Interesse."""
+    title: str = Field(
+        ...,
+        min_length=1,
+        max_length=120,
+        description="Título curto do Interesse.",
+        examples=["Inteligência Artificial no Setor Público"],
+    )
+    description: str = Field(
+        ...,
+        min_length=1,
+        max_length=4000,
+        description="Descrição em linguagem natural do critério de relevância.",
+        examples=["Editais para projetos de ciência de dados e IA aplicada à gestão pública."],
+    )
+    triage_terms: List[str] = Field(
+        default_factory=list,
+        description="Lista opcional de termos de triagem informados pelo Usuário.",
+        examples=[["inteligência artificial", "machine learning"]],
+    )
+
+    @field_validator("title")
+    @classmethod
+    def title_must_not_be_blank(cls, value: str) -> str:
+        trimmed = value.strip()
+        if not trimmed:
+            raise ValueError("O título do Interesse é obrigatório.")
+        return trimmed
+
+    @field_validator("description")
+    @classmethod
+    def description_must_not_be_blank(cls, value: str) -> str:
+        trimmed = value.strip()
+        if not trimmed:
+            raise ValueError("A descrição do Interesse é obrigatória.")
+        return trimmed
+
+    @field_validator("triage_terms", mode="before")
+    @classmethod
+    def coerce_none_triage_terms(cls, value: object) -> object:
+        if value is None:
+            return []
+        return value
+
+    @field_validator("triage_terms")
+    @classmethod
+    def normalize_triage_terms(cls, values: List[str]) -> List[str]:
+        normalized: list[str] = []
+        seen: set[str] = set()
+        for raw in values:
+            term = raw.strip()
+            if not term:
+                continue
+            if len(term) > MAX_TRIAGE_TERM_LENGTH:
+                raise ValueError(
+                    f"Cada termo de triagem deve ter no máximo {MAX_TRIAGE_TERM_LENGTH} caracteres."
+                )
+            key = term.casefold()
+            if key in seen:
+                continue
+            seen.add(key)
+            normalized.append(term)
+        if len(normalized) > MAX_TRIAGE_TERMS:
+            raise ValueError(
+                f"Informe no máximo {MAX_TRIAGE_TERMS} termos de triagem."
+            )
+        return normalized
+
+
+class InterestCreateRequest(_InterestPayloadBase):
+    """Schema para criação de novo Interesse do Usuário."""
+
+
+class InterestUpdateRequest(_InterestPayloadBase):
+    """Schema para edição de um Interesse existente do Usuário."""
+
+
+class InterestItem(BaseModel):
+    """Representação pública de um Interesse do Usuário."""
+    id: int = Field(..., examples=[1])
+    title: str = Field(..., examples=["Inteligência Artificial no Setor Público"])
+    description: str = Field(
+        ...,
+        examples=["Editais para projetos de ciência de dados e IA aplicada à gestão pública."],
+    )
+    triage_terms: List[str] = Field(
+        ...,
+        examples=[["inteligência artificial", "machine learning"]],
+    )
+    status: InterestStatus = Field(..., examples=["active"])
+    created_at: datetime = Field(
+        ...,
+        description="Data e hora de criação do Interesse em ISO 8601 UTC.",
+    )
+    updated_at: datetime = Field(
+        ...,
+        description="Data e hora da última alteração do Interesse em ISO 8601 UTC.",
+    )
+
+
+class InterestsListResponse(BaseModel):
+    """Lista de Interesses pertencentes ao Usuário autenticado."""
+    interests: List[InterestItem] = Field(
+        ...,
+        description="Interesses cadastrados pelo Usuário autenticado.",
+    )
+    total: int = Field(
+        ...,
+        description="Total de Interesses do Usuário autenticado.",
         examples=[1],
     )
 
