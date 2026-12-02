@@ -65,7 +65,10 @@ DOWNLOAD_DELAY = 2
 # Configure item pipelines
 # See https://docs.scrapy.org/en/latest/topics/item-pipeline.html
 ITEM_PIPELINES = {
-    # Pipeline API-centric (busca assinantes ativos via API e despacha oportunidades para resumo e envio assíncrono)
+    # Avaliação de Relevância em duas etapas (triagem por termos + julgamento semântico via OpenRouter)
+    "govoportunidades.pipelines.RelevanceEvaluationPipeline": 300,
+
+    # Pipeline API-centric legado (agendado para remoção na Issue #10)
     "govoportunidades.pipelines.SubscriberNotificationPipeline": 350,
 
     # Pipelines legados / alternativos:
@@ -117,11 +120,11 @@ KEY_WORDS = os.getenv("SCRAPY_KEY_WORDS", "").split(",")
 # Path to the SQLite database file
 EDITAIS_DB_PATH = os.getenv("EDITAIS_DB_PATH", "editais.db")
 
-# OpenRouter API settings for edital text summarization
+# OpenRouter API settings for edital relevance evaluation and summarization
 OPENROUTER_API_KEY = os.getenv("OPENROUTER_API_KEY", "").strip()
-OPENROUTER_MODEL = os.getenv("OPENROUTER_MODEL", "deepseek/deepseek-chat-v3-0324:free")
+OPENROUTER_MODEL = os.getenv("OPENROUTER_MODEL", "deepseek/deepseek-chat-v3-0324:free").strip()
 OPENROUTER_MAX_TEXT_LENGTH = int(os.getenv("OPENROUTER_MAX_TEXT_LENGTH", "4000"))
 
-# API FastAPI (Vercel) – configurações para o SubscriberNotificationPipeline
+# API FastAPI (Vercel) – configurações para pipelines internos (Avaliação de Relevância e Notificação)
 API_BASE_URL = os.getenv("API_BASE_URL", "").strip()
 API_SECRET_KEY = os.getenv("API_SECRET_KEY", "").strip()

@@ -1,7 +1,7 @@
 """
 schemas.py – Schemas Pydantic para request/response da API com documentação OpenAPI.
 """
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import List, Literal
 from pydantic import BaseModel, ConfigDict, EmailStr, Field, field_validator, model_validator
 
@@ -9,6 +9,7 @@ from pydantic import BaseModel, ConfigDict, EmailStr, Field, field_validator, mo
 UserRole = Literal["user", "admin"]
 UserStatus = Literal["pending", "approved", "rejected"]
 InterestStatus = Literal["active", "paused"]
+RelevanceDecision = Literal["approved", "rejected"]
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -301,6 +302,151 @@ class InterestsListResponse(BaseModel):
         ...,
         description="Total de Interesses do Usuário autenticado.",
         examples=[1],
+    )
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Avaliação de Relevância (Crawler Interno)
+# ─────────────────────────────────────────────────────────────────────────────
+
+class ExistingRelevanceEvaluationItem(BaseModel):
+    """Avaliação de Relevância já persistida para a versão atual de um Interesse."""
+    edital_url: str = Field(
+        ...,
+        description="URL completa do Edital já avaliado.",
+        examples=["https://oportunidades.sigepe.gov.br/oportunidades/exemplo/123"],
+    )
+    stage_1_passed: bool = Field(
+        ...,
+        description="Indica se o Edital passou pela Etapa 1 (triagem rápida por termos).",
+        examples=[True],
+    )
+    decision: RelevanceDecision = Field(
+        ...,
+        description="Decisão final da Avaliação de Relevância ('approved' ou 'rejected').",
+        examples=["approved"],
+    )
+    justification: str = Field(
+        ...,
+        description="Justificativa textual da decisão da Avaliação de Relevância.",
+        examples=["O Edital trata diretamente de projetos de IA aplicados ao setor público."],
+    )
+    evaluated_at: datetime = Field(
+        ...,
+        description="Data e hora em que a Avaliação de Relevância foi persistida em ISO 8601 UTC.",
+    )
+
+
+class ActiveInterestForCrawler(BaseModel):
+    """Interesse ativo de Usuário aprovado retornado para o crawler Scrapy."""
+    id: int = Field(..., examples=[1])
+    user_id: int = Field(..., examples=[10])
+    title: str = Field(..., examples=["Inteligência Artificial no Setor Público"])
+    description: str = Field(
+        ...,
+        examples=["Editais para projetos de ciência de dados e IA aplicada à gestão pública."],
+    )
+    triage_terms: List[str] = Field(
+        ...,
+        examples=[["inteligência artificial", "machine learning"]],
+    )
+    updated_at: datetime = Field(
+        ...,
+        description="Versão atual do Interesse (timestamp da última alteração em ISO 8601 UTC).",
+    )
+    evaluations: List[ExistingRelevanceEvaluationItem] = Field(
+        default_factory=list,
+        description="Avaliações de Relevância já persistidas para a versão atual (`updated_at`) deste Interesse.",
+    )
+
+
+class ActiveInterestsResponse(BaseModel):
+    """Lista de Interesses ativos de Usuários aprovados com suas avaliações vigentes."""
+    interests: List[ActiveInterestForCrawler] = Field(
+        ...,
+        description="Interesses ativos pertencentes a Usuários com status aprovado.",
+    )
+    total: int = Field(
+        ...,
+        description="Total de Interesses ativos retornados.",
+        examples=[1],
+    )
+
+
+class RelevanceEvaluationCreateItem(BaseModel):
+    """Item de Avaliação de Relevância enviado pelo crawler para persistência."""
+    edital_url: str = Field(
+        ...,
+        min_length=1,
+        description="URL completa do Edital avaliado.",
+        examples=["https://oportunidades.sigepe.gov.br/oportunidades/exemplo/123"],
+    )
+    interest_id: int = Field(
+        ...,
+        ge=1,
+        description="Identificador do Interesse avaliado.",
+        examples=[1],
+    )
+    interest_updated_at: datetime = Field(
+        ...,
+        description="Timestamp `updated_at` da versão do Interesse utilizada na avaliação.",
+    )
+    stage_1_passed: bool = Field(
+        ...,
+        description="Indica se o Edital passou pela Etapa 1 (triagem rápida por termos).",
+        examples=[True],
+    )
+    decision: RelevanceDecision = Field(
+        ...,
+        description="Decisão da Avaliação de Relevância ('approved' ou 'rejected').",
+        examples=["approved"],
+    )
+    justification: str = Field(
+        default="",
+        description="Justificativa textual da Avaliação de Relevância.",
+        examples=["O Edital contempla contratação de especialistas em ciência de dados."],
+    )
+
+    @field_validator("edital_url")
+    @classmethod
+    def edital_url_must_not_be_blank(cls, value: str) -> str:
+        trimmed = value.strip()
+        if not trimmed:
+            raise ValueError("A URL do Edital é obrigatória.")
+        return trimmed
+
+    @field_validator("interest_updated_at")
+    @classmethod
+    def normalize_interest_updated_at_utc(cls, value: datetime) -> datetime:
+        if value.tzinfo is None:
+            return value.replace(tzinfo=timezone.utc)
+        return value.astimezone(timezone.utc)
+
+
+class RelevanceEvaluationBatchRequest(BaseModel):
+    """Lote de Avaliações de Relevância enviado pelo crawler Scrapy."""
+    evaluations: List[RelevanceEvaluationCreateItem] = Field(
+        ...,
+        description="Lista de Avaliações de Relevância concluídas para persistência.",
+    )
+
+
+class RelevanceEvaluationBatchResponse(BaseModel):
+    """Resumo da persistência em lote de Avaliações de Relevância."""
+    saved: int = Field(
+        ...,
+        description="Quantidade de novas Avaliações de Relevância persistidas.",
+        examples=[2],
+    )
+    skipped: int = Field(
+        ...,
+        description="Quantidade de Avaliações ignoradas por já existirem para a mesma versão do Interesse.",
+        examples=[0],
+    )
+    total: int = Field(
+        ...,
+        description="Total de Avaliações recebidas no lote.",
+        examples=[2],
     )
 
 

@@ -69,6 +69,12 @@ def login_as(
     return user
 
 
+def _normalize_utc(dt: datetime) -> datetime:
+    if dt.tzinfo is None:
+        return dt.replace(tzinfo=timezone.utc)
+    return dt.astimezone(timezone.utc)
+
+
 def _interest_row(interest: dict[str, Any]) -> tuple[Any, ...]:
     return (
         interest["id"],
@@ -380,7 +386,96 @@ class FakeUsersCursor:
             interest = self._store.interests.get(interest_id)
             if interest and interest["user_id"] == user_id:
                 del self._store.interests[interest_id]
+                self._store.relevance_evaluations = [
+                    ev
+                    for ev in self._store.relevance_evaluations
+                    if ev["interest_id"] != interest_id
+                ]
                 self._result = [(interest_id,)]
+            return
+
+        if sql_upper.startswith(
+            "SELECT I.ID, I.USER_ID, I.TITLE, I.DESCRIPTION, I.TRIAGE_TERMS, I.UPDATED_AT FROM INTERESTS AS I JOIN USERS AS U ON U.ID = I.USER_ID WHERE I.STATUS = 'ACTIVE' AND U.STATUS = 'APPROVED' ORDER BY I.ID ASC"
+        ):
+            matching = []
+            for interest in sorted(self._store.interests.values(), key=lambda i: i["id"]):
+                if interest["status"] != "active":
+                    continue
+                user = self._store.by_id.get(interest["user_id"])
+                if not user or user["status"] != "approved":
+                    continue
+                matching.append(
+                    (
+                        interest["id"],
+                        interest["user_id"],
+                        interest["title"],
+                        interest["description"],
+                        list(interest["triage_terms"]),
+                        interest["updated_at"],
+                    )
+                )
+            self._result = matching
+            return
+
+        if sql_upper.startswith(
+            "SELECT RE.INTEREST_ID, RE.INTEREST_UPDATED_AT, RE.EDITAL_URL, RE.STAGE_1_PASSED, RE.DECISION, RE.JUSTIFICATION, RE.EVALUATED_AT FROM RELEVANCE_EVALUATIONS AS RE JOIN INTERESTS AS I ON I.ID = RE.INTEREST_ID AND I.UPDATED_AT = RE.INTEREST_UPDATED_AT JOIN USERS AS U ON U.ID = I.USER_ID WHERE I.STATUS = 'ACTIVE' AND U.STATUS = 'APPROVED' ORDER BY RE.ID ASC"
+        ):
+            matching_evals = []
+            for ev in sorted(self._store.relevance_evaluations, key=lambda e: e["id"]):
+                interest = self._store.interests.get(ev["interest_id"])
+                if not interest or interest["status"] != "active":
+                    continue
+                user = self._store.by_id.get(interest["user_id"])
+                if not user or user["status"] != "approved":
+                    continue
+                if _normalize_utc(ev["interest_updated_at"]) != _normalize_utc(interest["updated_at"]):
+                    continue
+                matching_evals.append(
+                    (
+                        ev["interest_id"],
+                        ev["interest_updated_at"],
+                        ev["edital_url"],
+                        ev["stage_1_passed"],
+                        ev["decision"],
+                        ev["justification"],
+                        ev["evaluated_at"],
+                    )
+                )
+            self._result = matching_evals
+            return
+
+        if sql_upper.startswith(
+            "INSERT INTO RELEVANCE_EVALUATIONS (EDITAL_URL, INTEREST_ID, INTEREST_UPDATED_AT, STAGE_1_PASSED, DECISION, JUSTIFICATION) VALUES (%S, %S, %S, %S, %S, %S) ON CONFLICT (EDITAL_URL, INTEREST_ID, INTEREST_UPDATED_AT) DO NOTHING RETURNING ID"
+        ):
+            (
+                edital_url,
+                interest_id,
+                interest_updated_at,
+                stage_1_passed,
+                decision,
+                justification,
+            ) = params
+            if decision not in ("approved", "rejected"):
+                raise ValueError(f"Invalid decision: {decision}")
+            norm_updated_at = _normalize_utc(interest_updated_at)
+            duplicate = any(
+                ev["edital_url"] == edital_url
+                and ev["interest_id"] == interest_id
+                and _normalize_utc(ev["interest_updated_at"]) == norm_updated_at
+                for ev in self._store.relevance_evaluations
+            )
+            if duplicate:
+                self._result = []
+                return
+            ev_row = self._store.add_relevance_evaluation(
+                edital_url=edital_url,
+                interest_id=interest_id,
+                interest_updated_at=norm_updated_at,
+                stage_1_passed=bool(stage_1_passed),
+                decision=decision,
+                justification=justification,
+            )
+            self._result = [(ev_row["id"],)]
             return
 
         raise NotImplementedError(f"Query não suportada pelo FakeUsersCursor: {sql}")
@@ -399,10 +494,12 @@ class FakeUsersDB:
         self._next_id = 1
         self._next_reset_token_id = 1
         self._next_interest_id = 1
+        self._next_relevance_evaluation_id = 1
         self.by_id: dict[int, dict[str, Any]] = {}
         self.by_email: dict[str, dict[str, Any]] = {}
         self.password_reset_tokens: list[dict[str, Any]] = []
         self.interests: dict[int, dict[str, Any]] = {}
+        self.relevance_evaluations: list[dict[str, Any]] = []
 
     def _next_updated_at(self, previous: datetime) -> datetime:
         now = datetime.now(timezone.utc)
@@ -433,6 +530,31 @@ class FakeUsersDB:
         self._next_interest_id += 1
         self.interests[interest["id"]] = interest
         return interest
+
+    def add_relevance_evaluation(
+        self,
+        *,
+        edital_url: str,
+        interest_id: int,
+        interest_updated_at: datetime,
+        stage_1_passed: bool,
+        decision: str,
+        justification: str = "",
+        evaluated_at: datetime | None = None,
+    ) -> dict[str, Any]:
+        row = {
+            "id": self._next_relevance_evaluation_id,
+            "edital_url": edital_url,
+            "interest_id": interest_id,
+            "interest_updated_at": _normalize_utc(interest_updated_at),
+            "stage_1_passed": bool(stage_1_passed),
+            "decision": decision,
+            "justification": justification,
+            "evaluated_at": evaluated_at or datetime.now(timezone.utc),
+        }
+        self._next_relevance_evaluation_id += 1
+        self.relevance_evaluations.append(row)
+        return row
 
     def add_password_reset_token(
         self,

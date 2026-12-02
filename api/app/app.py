@@ -9,6 +9,7 @@ from .admin_routes import admin_router
 from .auth import bootstrap_initial_admin
 from .auth_routes import auth_router
 from .interest_routes import interests_router
+from .internal_relevance_routes import internal_relevance_router
 from .models import get_db
 from .routes import router
 from .settings import get_admin_email, get_admin_password, get_frontend_url
@@ -97,5 +98,6 @@ app.add_middleware(
 app.include_router(auth_router)
 app.include_router(interests_router)
 app.include_router(admin_router)
+app.include_router(internal_relevance_router)
 app.include_router(router)
 
