@@ -3,7 +3,7 @@ schemas.py – Schemas Pydantic para request/response da API com documentação 
 """
 from datetime import datetime, timezone
 from typing import List, Literal
-from pydantic import BaseModel, ConfigDict, EmailStr, Field, field_validator, model_validator
+from pydantic import BaseModel, EmailStr, Field, field_validator, model_validator
 
 
 UserRole = Literal["user", "admin"]
@@ -454,134 +454,112 @@ class RelevanceEvaluationBatchResponse(BaseModel):
 
 
 # ─────────────────────────────────────────────────────────────────────────────
-# Notificações e Crawler (Interno)
+# Notificações Consolidadas (Interno)
 # ─────────────────────────────────────────────────────────────────────────────
 
-class SubscriberItem(BaseModel):
-    """Representação de um assinante ativo e seus termos de interesse."""
-    email: EmailStr = Field(
-        ...,
-        description="E-mail do assinante ativo.",
-        examples=["usuario@exemplo.com"],
-    )
-    keywords: List[str] = Field(
-        ...,
-        description="Lista de palavras-chave normalizadas em letras minúsculas cadastradas pelo assinante.",
-        examples=[["engenharia", "civil", "ti"]],
-    )
+NotificationSendStatus = Literal["queued", "already_sent", "ignored"]
 
 
-class SubscribersListResponse(BaseModel):
-    """Lista de assinantes ativos para uso pelo pipeline do Scrapy."""
-    subscribers: List[SubscriberItem] = Field(
+class ApprovedInterestNotificationItem(BaseModel):
+    """Interesse aprovado na Avaliação de Relevância com justificativa da IA."""
+    interest_id: int = Field(
         ...,
-        description="Lista de assinantes ativos cadastrados no banco de dados.",
+        ge=1,
+        description="Identificador do Interesse aprovado.",
+        examples=[10],
     )
-    total: int = Field(
+    title: str = Field(
         ...,
-        description="Total de assinantes ativos encontrados.",
-        examples=[1],
+        min_length=1,
+        max_length=120,
+        description="Título curto do Interesse aprovado.",
+        examples=["Inteligência Artificial no Setor Público"],
     )
+    justification: str = Field(
+        default="",
+        description="Justificativa textual retornada pela Avaliação de Relevância.",
+        examples=["O Edital prevê contratação de projetos de IA aplicada à gestão pública."],
+    )
+
+    @field_validator("title")
+    @classmethod
+    def title_must_not_be_blank(cls, value: str) -> str:
+        trimmed = value.strip()
+        if not trimmed:
+            raise ValueError("O título do Interesse é obrigatório.")
+        return trimmed
+
+    @field_validator("justification")
+    @classmethod
+    def strip_justification(cls, value: str) -> str:
+        return value.strip()
 
 
 class NotificationSendRequest(BaseModel):
-    """Payload enviado pelo Scrapy para notificar um assinante sobre um edital correspondente."""
+    """Payload consolidado enviado pelo Scrapy por par (Usuário, Edital)."""
+    user_id: int = Field(
+        ...,
+        ge=1,
+        description="Identificador do Usuário destinatário da Notificação consolidada.",
+        examples=[1],
+    )
     edital_url: str = Field(
         ...,
-        description="URL completa do edital no portal do governo.",
+        min_length=1,
+        description="URL completa do Edital no portal do governo.",
         examples=["https://oportunidades.sigepe.gov.br/oportunidades/exemplo/123"],
     )
-    subscriber_email: EmailStr = Field(
+    approved_interests: List[ApprovedInterestNotificationItem] = Field(
         ...,
-        description="E-mail do assinante destinatário.",
-        examples=["usuario@exemplo.com"],
-    )
-    matched_keywords: List[str] = Field(
-        default_factory=list,
-        description="Lista de palavras-chave que casaram com o conteúdo do edital.",
-        examples=[["engenharia", "civil"]],
+        min_length=1,
+        description="Lista consolidada de Interesses aprovados deste Usuário para o Edital.",
     )
     summary: str = Field(
         default="",
-        description="Resumo executivo do edital gerado via IA (OpenRouter).",
-        examples=["Edital de seleção para contratação temporária de engenheiro civil..."],
+        description="Resumo executivo opcional do Edital. Quando vazio e houver texto, é gerado via OpenRouter.",
+        examples=["Edital de seleção para projetos de ciência de dados no setor público..."],
     )
     text: str = Field(
         default="",
-        description="Texto bruto extraído do PDF ou página do edital.",
+        description="Texto bruto extraído do PDF ou página do Edital.",
         examples=["Ministério da Gestão e Inovação em Serviços Públicos..."],
     )
 
-    model_config = ConfigDict(
-        json_schema_extra={
-            "example": {
-                "edital_url": "https://oportunidades.sigepe.gov.br/oportunidades/exemplo/123",
-                "subscriber_email": "usuario@exemplo.com",
-                "matched_keywords": ["engenharia", "civil"],
-                "summary": "Edital para seleção de consultores em obras públicas...",
-                "text": "Extrato de edital publicado no Diário Oficial...",
-            }
-        }
-    )
+    @field_validator("edital_url")
+    @classmethod
+    def edital_url_must_not_be_blank(cls, value: str) -> str:
+        trimmed = value.strip()
+        if not trimmed:
+            raise ValueError("A URL do Edital é obrigatória.")
+        return trimmed
+
+    @field_validator("approved_interests")
+    @classmethod
+    def deduplicate_approved_interests(
+        cls,
+        values: List[ApprovedInterestNotificationItem],
+    ) -> List[ApprovedInterestNotificationItem]:
+        deduped: list[ApprovedInterestNotificationItem] = []
+        seen_ids: set[int] = set()
+        for item in values:
+            if item.interest_id in seen_ids:
+                continue
+            seen_ids.add(item.interest_id)
+            deduped.append(item)
+        return deduped
 
 
 class NotificationSendResponse(BaseModel):
-    """Status do enfileiramento ou descarte da notificação."""
-    status: str = Field(
+    """Status do enfileiramento ou descarte da Notificação consolidada."""
+    status: NotificationSendStatus = Field(
         ...,
-        description="Status do processamento da notificação ('queued', 'already_sent', 'ignored').",
+        description="Status do processamento da Notificação ('queued', 'already_sent' ou 'ignored').",
         examples=["queued"],
     )
     message: str = Field(
         ...,
         description="Descrição detalhada sobre a ação tomada.",
         examples=["Notificação enfileirada para envio assíncrono."],
-    )
-
-
-class DedupCheckRequest(BaseModel):
-    """Payload para checagem de deduplicação de envio."""
-    edital_url: str = Field(
-        ...,
-        description="URL do edital para verificação de histórico.",
-        examples=["https://oportunidades.sigepe.gov.br/oportunidades/exemplo/123"],
-    )
-    subscriber_email: str = Field(
-        ...,
-        description="E-mail do assinante.",
-        examples=["usuario@exemplo.com"],
-    )
-
-
-class DedupCheckResponse(BaseModel):
-    """Resultado da checagem de deduplicação."""
-    already_sent: bool = Field(
-        ...,
-        description="`true` se este edital já foi enviado anteriormente para o assinante informado; `false` caso contrário.",
-        examples=[False],
-    )
-
-
-class NotificationLogRequest(BaseModel):
-    """Payload para registro manual de log de notificação enviada."""
-    edital_url: str = Field(
-        ...,
-        description="URL do edital notificado.",
-        examples=["https://oportunidades.sigepe.gov.br/oportunidades/exemplo/123"],
-    )
-    subscriber_email: str = Field(
-        ...,
-        description="E-mail do assinante notificado.",
-        examples=["usuario@exemplo.com"],
-    )
-
-
-class NotificationLogResponse(BaseModel):
-    """Confirmação de registro do log de envio."""
-    message: str = Field(
-        ...,
-        description="Mensagem de sucesso do registro de envio.",
-        examples=["Notificação registrada com sucesso."],
     )
 
 

@@ -176,6 +176,13 @@ class FakeUsersCursor:
                 ]
             return
 
+        if sql_upper.startswith("SELECT ID, EMAIL, STATUS FROM USERS WHERE ID = %S"):
+            user_id = params[0]
+            user = self._store.by_id.get(user_id)
+            if user:
+                self._result = [(user["id"], user["email"], user["status"])]
+            return
+
         if sql_upper.startswith("SELECT ID, EMAIL, ROLE, STATUS FROM USERS WHERE ID = %S"):
             user_id = params[0]
             user = self._store.by_id.get(user_id)
@@ -478,6 +485,31 @@ class FakeUsersCursor:
             self._result = [(ev_row["id"],)]
             return
 
+        if sql_upper.startswith(
+            "INSERT INTO NOTIFICATIONS (USER_ID, EDITAL_URL) VALUES (%S, %S) ON CONFLICT (USER_ID, EDITAL_URL) DO NOTHING RETURNING ID"
+        ):
+            user_id, edital_url = params
+            duplicate = any(
+                n["user_id"] == user_id and n["edital_url"] == edital_url
+                for n in self._store.notifications
+            )
+            if duplicate:
+                self._result = []
+                return
+            notif_row = self._store.add_notification(
+                user_id=user_id,
+                edital_url=edital_url,
+            )
+            self._result = [(notif_row["id"],)]
+            return
+
+        if sql_upper.startswith("DELETE FROM NOTIFICATIONS WHERE ID = %S"):
+            notif_id = params[0]
+            self._store.notifications = [
+                n for n in self._store.notifications if n["id"] != notif_id
+            ]
+            return
+
         raise NotImplementedError(f"Query não suportada pelo FakeUsersCursor: {sql}")
 
     def fetchone(self) -> tuple[Any, ...] | None:
@@ -495,11 +527,13 @@ class FakeUsersDB:
         self._next_reset_token_id = 1
         self._next_interest_id = 1
         self._next_relevance_evaluation_id = 1
+        self._next_notification_id = 1
         self.by_id: dict[int, dict[str, Any]] = {}
         self.by_email: dict[str, dict[str, Any]] = {}
         self.password_reset_tokens: list[dict[str, Any]] = []
         self.interests: dict[int, dict[str, Any]] = {}
         self.relevance_evaluations: list[dict[str, Any]] = []
+        self.notifications: list[dict[str, Any]] = []
 
     def _next_updated_at(self, previous: datetime) -> datetime:
         now = datetime.now(timezone.utc)
@@ -554,6 +588,23 @@ class FakeUsersDB:
         }
         self._next_relevance_evaluation_id += 1
         self.relevance_evaluations.append(row)
+        return row
+
+    def add_notification(
+        self,
+        *,
+        user_id: int,
+        edital_url: str,
+        sent_at: datetime | None = None,
+    ) -> dict[str, Any]:
+        row = {
+            "id": self._next_notification_id,
+            "user_id": user_id,
+            "edital_url": edital_url,
+            "sent_at": sent_at or datetime.now(timezone.utc),
+        }
+        self._next_notification_id += 1
+        self.notifications.append(row)
         return row
 
     def add_password_reset_token(

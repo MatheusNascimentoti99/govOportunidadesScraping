@@ -6,9 +6,10 @@ from __future__ import annotations
 import logging
 import smtplib
 from email.mime.text import MIMEText
-from typing import Literal
+from typing import Literal, Sequence
 from urllib.parse import quote
 
+from .schemas import ApprovedInterestNotificationItem
 from .settings import get_frontend_url, get_smtp_config
 
 logger = logging.getLogger("uvicorn.error")
@@ -130,3 +131,78 @@ def send_password_changed_email(email: str) -> None:
             email,
             exc,
         )
+
+
+def send_consolidated_notification_email(
+    *,
+    email: str,
+    edital_url: str,
+    approved_interests: Sequence[ApprovedInterestNotificationItem],
+    summary: str = "",
+    text: str = "",
+) -> None:
+    """
+    Envia um único e-mail consolidado por (Usuário, Edital) com link, resumo,
+    Interesses aprovados com justificativa e link para o painel web.
+    Levanta `EmailDeliveryError` quando SMTP não está configurado ou falha no envio.
+    """
+    smtp = get_smtp_config()
+    if not smtp.is_configured:
+        logger.error(
+            "Credenciais SMTP não configuradas. Notificação consolidada não enviada para %s.",
+            email,
+        )
+        raise EmailDeliveryError("Credenciais SMTP não configuradas.")
+
+    final_summary = summary.strip()
+    if final_summary:
+        details = final_summary
+    elif text.strip():
+        details = f"Texto inicial:\n{text.strip()[:500]}"
+    else:
+        details = "Detalhes disponíveis no link do Edital."
+
+    interest_blocks: list[str] = []
+    titles: list[str] = []
+    for item in approved_interests:
+        title = item.title
+        justification = item.justification or "Aprovado na Avaliação de Relevância."
+        titles.append(title)
+        interest_blocks.append(f"- {title}\n  Justificativa: {justification}")
+
+    interests_section = "\n\n".join(interest_blocks)
+    panel_url = get_frontend_url()
+
+    if len(titles) == 1:
+        subject = f"Novo Edital relevante: {titles[0]}"
+        intro = "Encontramos um novo Edital relevante para o seu Interesse:"
+    else:
+        preview = ", ".join(titles[:2])
+        suffix = f" (+{len(titles) - 2})" if len(titles) > 2 else ""
+        subject = f"Novo Edital relevante para {len(titles)} Interesses: {preview}{suffix}"
+        intro = "Encontramos um novo Edital relevante para os seus Interesses:"
+
+    body = (
+        "Olá!\n\n"
+        f"{intro}\n\n"
+        f"Link do Edital:\n{edital_url}\n\n"
+        "Resumo do Edital:\n"
+        f"{details}\n\n"
+        "Interesses aprovados e justificativas:\n"
+        f"{interests_section}\n\n"
+        "────────────────────────────────────────────\n"
+        "Para gerenciar ou pausar seus Interesses, acesse o painel web:\n"
+        f"{panel_url}\n\n"
+        "Equipe GovOportunidades"
+    )
+
+    try:
+        _send_plain_text_email(smtp, email, subject, body)
+    except Exception as exc:
+        logger.error(
+            "Erro ao enviar e-mail consolidado de Edital (%s) para %s: %s",
+            edital_url,
+            email,
+            exc,
+        )
+        raise EmailDeliveryError("Falha ao enviar e-mail consolidado.") from exc

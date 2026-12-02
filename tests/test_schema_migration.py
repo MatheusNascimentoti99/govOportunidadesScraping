@@ -111,6 +111,7 @@ class SchemaMigrationFakeCursor:
             sql_upper.startswith("ALTER TABLE USERS ADD COLUMN")
             or sql_upper.startswith("CREATE TABLE IF NOT EXISTS")
             or sql_upper.startswith("CREATE INDEX IF NOT EXISTS")
+            or sql_upper.startswith("DROP TABLE IF EXISTS")
         ):
             return
 
@@ -236,4 +237,32 @@ def test_ensure_schema_creates_interests_table_with_active_and_paused_status_che
         "CREATE INDEX IF NOT EXISTS IDX_INTERESTS_USER_ID" in sql.upper()
         for sql in conn.executed_sql
     )
+
+
+def test_ensure_schema_creates_notifications_table_and_drops_legacy_tables():
+    conn = SchemaMigrationFakeConnection(users_table_exists=False)
+
+    _ensure_schema(conn)
+
+    create_notifications_sql = next(
+        (
+            sql
+            for sql in conn.executed_sql
+            if sql.upper().startswith("CREATE TABLE IF NOT EXISTS NOTIFICATIONS")
+        ),
+        None,
+    )
+    assert create_notifications_sql is not None
+    upper_sql = create_notifications_sql.upper()
+    assert "REFERENCES USERS(ID) ON DELETE CASCADE" in upper_sql
+    assert "UNIQUE (USER_ID, EDITAL_URL)" in upper_sql
+
+    assert not any(
+        sql.upper().startswith("CREATE TABLE IF NOT EXISTS SUBSCRIBERS")
+        or sql.upper().startswith("CREATE TABLE IF NOT EXISTS NOTIFICATION_LOG")
+        for sql in conn.executed_sql
+    )
+    assert any("DROP TABLE IF EXISTS NOTIFICATION_LOG" in sql.upper() for sql in conn.executed_sql)
+    assert any("DROP TABLE IF EXISTS SUBSCRIBERS" in sql.upper() for sql in conn.executed_sql)
+
 

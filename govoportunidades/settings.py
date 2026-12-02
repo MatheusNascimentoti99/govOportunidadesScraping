@@ -68,8 +68,8 @@ ITEM_PIPELINES = {
     # Avaliação de Relevância em duas etapas (triagem por termos + julgamento semântico via OpenRouter)
     "govoportunidades.pipelines.RelevanceEvaluationPipeline": 300,
 
-    # Pipeline API-centric legado (agendado para remoção na Issue #10)
-    "govoportunidades.pipelines.SubscriberNotificationPipeline": 350,
+    # Notificação consolidada por (Usuário, Edital) via API interna
+    "govoportunidades.pipelines.ConsolidatedNotificationPipeline": 350,
 
     # Pipelines legados / alternativos:
     # "govoportunidades.pipelines.OpenRouterResumePipeline": 250,

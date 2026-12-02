@@ -1,12 +1,11 @@
 # govOportunidadesScraping
 
-Coletor inteligente (Scrapy) e API RESTful (FastAPI) para monitorar oportunidades governamentais (editais) no portal do SIGEPE, extrair conteúdo de PDFs, gerar resumos com IA (OpenRouter), cruzar palavras-chave e notificar assinantes por e-mail com controle de desinscrição e deduplicação.
+Coletor inteligente (Scrapy), API RESTful (FastAPI) e interface web (Next.js) para monitorar oportunidades governamentais (editais) no portal do SIGEPE, extrair conteúdo de PDFs, realizar **Avaliação de Relevância** em duas etapas com IA (OpenRouter) e enviar **Notificações** consolidadas por e-mail com controle de deduplicação.
 
 [![Vercel Deployment](https://img.shields.io/badge/API%20Docs-Vercel%20Live-0070F3?style=for-the-badge&logo=vercel&logoColor=white)](https://gov-oportunidades-scraping.vercel.app/docs)
 [![FastAPI](https://img.shields.io/badge/FastAPI-005571?style=for-the-badge&logo=fastapi)](https://fastapi.tiangolo.com)
 [![Scrapy](https://img.shields.io/badge/Scrapy-2.11+-red?style=for-the-badge&logo=scrapy)](https://scrapy.org)
 [![Python](https://img.shields.io/badge/Python-3.10+-3776AB?style=for-the-badge&logo=python&logoColor=white)](https://www.python.org/)
-[![Tests](https://img.shields.io/badge/Tests-28%20passed-success?style=for-the-badge)](tests/)
 
 <img width="1372" height="432" alt="image" src="https://github.com/user-attachments/assets/8eaef6de-88de-4976-8d78-5b6ee6178a31" />
 
@@ -24,38 +23,14 @@ A API RESTful está publicada e em execução na **Vercel Serverless**:
 
 ## 💡 Visão Geral da Arquitetura
 
-O sistema opera de forma desacoplada em duas frentes complementares:
+O sistema opera de forma desacoplada entre a interface web Next.js, a API FastAPI e o crawler Scrapy:
 
-```
-┌────────────────────────────────────────────────────────┐
-│                   PORTAL SIGEPE                        │
-└──────────────────────────┬─────────────────────────────┘
-                           │ (Crawling & PDF download)
-                           ▼
-┌────────────────────────────────────────────────────────┐
-│               SCRAPY SPIDER (Crawler)                  │
-│  - Extração de texto de PDFs via pdfplumber            │
-│  - Busca de assinantes na API                          │
-│  - Matching de palavras-chave                          │
-│  - Dispatch de notificações via API                    │
-└──────────────────────────┬─────────────────────────────┘
-                           │ HTTP POST (X-API-Key)
-                           ▼
-┌────────────────────────────────────────────────────────┐
-│             FASTAPI REST API (Vercel)                  │
-│  - Gestão de Assinaturas (Subscribe / Unsubscribe)     │
-│  - Resumos automáticos com IA (OpenRouter / LLM)       │
-│  - Deduplicação e registro de histórico (PostgreSQL)   │
-│  - Disparo de e-mails via SMTP com link de descadastro │
-└────────────────────────────────────────────────────────┘
-```
-
-1. **Gestão de Assinantes**: Usuários cadastram e-mail e palavras-chave de interesse através do endpoint público `/api/subscribe`.
-2. **Coleta de Editais**: O robô Scrapy acessa a página inicial do SIGEPE, identifica novos editais publicados e efetua o download dos documentos PDF.
-3. **Extração e Inteligência Artificial**: O texto do PDF é extraído via `pdfplumber` e, caso configurado, é sintetizado em um resumo executivo por LLM via **OpenRouter**.
-4. **Matching & Deduplicação**: O pipeline cruza o texto com as palavras-chave cadastradas pelos assinantes e consulta a API para evitar envios duplicados para o mesmo edital/usuário.
-5. **Notificação por E-mail**: Notificações personalizadas são disparadas via SMTP, contendo o resumo gerado pela IA, link do edital e token exclusivo para descadastro com 1 clique.
-6. **Automação Contínua**: Execução periódica automatizada via **GitHub Actions** (sem custos) ou agendamento local via **Cron**.
+1. **Cadastro e Aprovação**: Usuários se cadastram pela interface web (`web/`) e aguardam aprovação por um **Admin**.
+2. **Gestão de Interesses**: Usuários aprovados cadastram múltiplos **Interesses** (título, descrição em linguagem natural e termos de triagem opcionais gerados via OpenRouter) e podem editá-los, pausá-los ou reativá-los.
+3. **Coleta de Editais**: O robô Scrapy acessa o portal do SIGEPE, baixa os PDFs e extrai o texto via `pdfplumber`.
+4. **Avaliação de Relevância em 2 Etapas**: O pipeline `RelevanceEvaluationPipeline` consulta os Interesses ativos e avaliações vigentes via API, executa triagem rápida por termos e julgamento semântico via OpenRouter (com reaproveitamento por versão `updated_at` do Interesse).
+5. **Notificação Consolidada por E-mail**: O pipeline `ConsolidatedNotificationPipeline` agrupa os Interesses aprovados por `(Usuário, Edital)` e solicita à API o envio de um único e-mail consolidado com deduplicação em banco (`notifications`), resumo do Edital, justificativas da IA e link para o painel web (`FRONTEND_URL`).
+6. **Automação Contínua**: Execução periódica automatizada via **GitHub Actions** ou agendamento local via **Cron**.
 
 ---
 
@@ -63,80 +38,73 @@ O sistema opera de forma desacoplada em duas frentes complementares:
 
 A documentação interativa completa com possibilidade de testes diretos pode ser acessada em [https://gov-oportunidades-scraping.vercel.app/docs](https://gov-oportunidades-scraping.vercel.app/docs).
 
-### 🟢 Endpoints Públicos
+### 🟢 Endpoints Públicos e Autenticados (Cookie `HttpOnly`)
 
 | Método | Rota | Descrição |
 |---|---|---|
-| `POST` | `/api/subscribe` | Cadastra ou atualiza assinatura com e-mail e palavras-chave. Envia e-mail de confirmação. |
-| `GET` | `/api/unsubscribe` | Cancela a assinatura usando o token único recebido por e-mail (`?token=...`). |
-| `GET` | `/api/health` | Verifica a integridade e disponibilidade da API e conexão com banco de dados. |
+| `POST` | `/api/auth/register` | Solicita cadastro de novo Usuário (`pending`). |
+| `POST` | `/api/auth/login` | Autentica Usuário aprovado e emite cookie `HttpOnly` JWT. |
+| `POST` | `/api/auth/logout` | Encerra a sessão autenticada. |
+| `GET` | `/api/auth/me` | Retorna os dados do Usuário autenticado. |
+| `POST` | `/api/auth/forgot-password` | Solicita link de recuperação de senha por e-mail. |
+| `POST` | `/api/auth/reset-password/validate` | Valida token de redefinição de senha. |
+| `POST` | `/api/auth/reset-password` | Conclui a redefinição de senha e invalida sessões ativas. |
+| `GET` / `POST` | `/api/interests` | Lista ou cria Interesses do Usuário autenticado. |
+| `GET` / `PUT` / `DELETE` | `/api/interests/{interest_id}` | Consulta, edita ou exclui um Interesse do Usuário. |
+| `POST` | `/api/interests/{interest_id}/pause` | Pausa um Interesse ativo. |
+| `POST` | `/api/interests/{interest_id}/reactivate` | Reativa um Interesse pausado. |
+| `GET` | `/api/admin/users` | Lista todos os Usuários (restrito a Admin). |
+| `POST` | `/api/admin/users/{user_id}/approve` | Aprova um Usuário (restrito a Admin). |
+| `POST` | `/api/admin/users/{user_id}/reject` | Recusa ou revoga o acesso de um Usuário (restrito a Admin). |
+| `GET` | `/api/health` | Verifica a integridade e disponibilidade da API. |
 
 ### 🔒 Endpoints Internos (Autenticação via `X-API-Key`)
 
 | Método | Rota | Descrição |
 |---|---|---|
-| `GET` | `/api/internal/subscribers` | Retorna a lista de assinantes ativos e suas respectivas palavras-chave. |
-| `POST` | `/api/internal/notifications/send` | Dispara e-mail de oportunidade para o assinante com resumo de IA. |
-| `POST` | `/api/internal/notifications/check-dedup` | Verifica se um edital já foi notificado para determinado usuário. |
-| `POST` | `/api/internal/notifications/log` | Registra histórico de envio para fins de auditoria e controle de deduplicação. |
-
----
-
-## 💻 Exemplo de Uso da API
-
-### Cadastrar interesse em palavras-chave:
-
-```bash
-curl -X POST "https://gov-oportunidades-scraping.vercel.app/api/subscribe" \
-  -H "Content-Type: application/json" \
-  -d '{
-    "email": "seu.email@exemplo.com",
-    "keywords": ["tecnologia", "desenvolvimento", "inteligencia artificial"]
-  }'
-```
-
-**Resposta:**
-```json
-{
-  "status": "success",
-  "message": "Inscrição realizada com sucesso. Um e-mail de confirmação foi enviado.",
-  "email": "seu.email@exemplo.com",
-  "keywords": ["tecnologia", "desenvolvimento", "inteligencia artificial"]
-}
-```
+| `GET` | `/api/internal/interests/active` | Lista Interesses ativos de Usuários aprovados e avaliações da versão atual. |
+| `POST` | `/api/internal/relevance-evaluations` | Persiste em lote Avaliações de Relevância concluídas pelo crawler. |
+| `POST` | `/api/internal/notifications/send` | Valida Usuário aprovado, garante deduplicação por `(user_id, edital_url)` e envia e-mail consolidado. |
 
 ---
 
 ## 📁 Estrutura do Projeto
 
 ```
-. 
-├── api/                          # Aplicação FastAPI (Vercel Serverless / Docker)
+.
+├── api/                                  # Aplicação FastAPI (Vercel Serverless / Docker)
 │   ├── app/
-│   │   ├── app.py                # Configuração do FastAPI, OpenAPI tags e CORS
-│   │   ├── routes.py             # Endpoints públicos e protegidos + IA OpenRouter
-│   │   ├── schemas.py            # Schemas Pydantic com validação de dados
-│   │   ├── models.py             # Camada de banco de dados PostgreSQL
-│   │   └── settings.py           # Variáveis de ambiente da API
-│   └── index.py                  # Ponto de entrada ASGI para Vercel
-├── govoportunidades/             # Scraper Scrapy
+│   │   ├── admin_routes.py               # Gestão administrativa de Usuários
+│   │   ├── app.py                        # Configuração do FastAPI, OpenAPI tags e CORS
+│   │   ├── auth.py                       # JWT, bcrypt e dependências de autenticação
+│   │   ├── auth_routes.py                # Cadastro, login, sessão e recuperação de senha
+│   │   ├── edital_summary_service.py     # Resumo de Edital via OpenRouter
+│   │   ├── email_service.py              # Envio de e-mails transacionais e notificações consolidadas
+│   │   ├── interest_routes.py            # CRUD e pausa/reativação de Interesses
+│   │   ├── internal_relevance_routes.py  # Rotas internas de Interesses ativos e avaliações
+│   │   ├── models.py                     # Camada de banco de dados PostgreSQL
+│   │   ├── routes.py                     # Rota interna de notificação consolidada e health check
+│   │   ├── schemas.py                    # Schemas Pydantic com validação de dados
+│   │   ├── settings.py                   # Variáveis de ambiente da API
+│   │   └── triage_terms_service.py       # Geração automática de termos de triagem via OpenRouter
+│   └── index.py                          # Ponto de entrada ASGI para Vercel
+├── govoportunidades/                     # Scraper Scrapy
 │   ├── spiders/
-│   │   └── edital.py             # Spider para o portal de editais SIGEPE
-│   ├── items.py                  # Definição de itens do Scrapy
-│   ├── pipelines.py              # Pipelines de deduplicação, SQLite e API dispatch
-│   └── settings.py               # Configurações do Scrapy
-├── tests/                        # Bateria de testes automatizados (pytest)
-│   ├── test_api.py               # Testes de integração da API
-│   └── test_pipeline.py          # Testes dos pipelines Scrapy
+│   │   └── edital.py                     # Spider para o portal de editais SIGEPE
+│   ├── items.py                          # Definição de itens do Scrapy
+│   ├── pipelines.py                      # Pipelines de avaliação de relevância e notificação consolidada
+│   └── settings.py                       # Configurações do Scrapy
+├── web/                                  # Interface web Next.js
+├── tests/                                # Bateria de testes automatizados (pytest)
 ├── scripts/
-│   └── run_crawl.sh              # Script de execução para cron com locks e logs
+│   └── run_crawl.sh                      # Script de execução para cron com locks e logs
 ├── .github/workflows/
-│   └── job.yml                   # Execução automatizada diária via GitHub Actions
-├── docker-compose.yml            # PostgreSQL + API FastAPI para ambiente local
-├── Dockerfile                    # Container Docker para a API e Scraper
-├── vercel.json                   # Configuração de build serverless para Vercel
-├── requirements.txt              # Dependências Python
-└── README.md                     # Este arquivo
+│   └── job.yml                           # Execução automatizada diária via GitHub Actions
+├── docker-compose.yml                    # PostgreSQL + API FastAPI para ambiente local
+├── Dockerfile                            # Container Docker para a API e Scraper
+├── vercel.json                           # Configuração de build serverless para Vercel
+├── requirements.txt                      # Dependências Python
+└── README.md                             # Este arquivo
 ```
 
 ---
@@ -145,6 +113,7 @@ curl -X POST "https://gov-oportunidades-scraping.vercel.app/api/subscribe" \
 
 ### Pré-requisitos
 - Python 3.10+
+- Node.js 20+ (para a interface web em `web/`)
 - Docker & Docker Compose (opcional, para rodar API e PostgreSQL locais)
 
 ### 1. Clonar o repositório
@@ -171,18 +140,13 @@ pip install -r requirements.txt
 
 ### 3. Configurar variáveis de ambiente (`.env`)
 
-Copie o arquivo de exemplo:
 ```bash
 cp .env.example .env
 ```
 
 Edite o `.env` preenchendo suas configurações (veja a seção [Variáveis de Ambiente](#-variáveis-de-ambiente)).
 
----
-
 ### 4. Executando com Docker Compose (API + PostgreSQL)
-
-Para subir o banco de dados PostgreSQL e a API FastAPI localmente:
 
 ```bash
 docker compose up -d
@@ -190,21 +154,13 @@ docker compose up -d
 
 Acesse a documentação local em: `http://localhost:8000/docs`
 
----
-
 ### 5. Executando o Crawler (Scrapy)
-
-Para rodar o spider localmente e exportar o resultado para um arquivo JSON:
 
 ```bash
 scrapy crawl edital -O saida.json -L INFO
 ```
 
----
-
 ### 6. Executando os Testes Automatizados
-
-O projeto conta com suite de testes completa cobrindo endpoints, autenticação e pipelines:
 
 ```bash
 python -m pytest
@@ -217,6 +173,10 @@ python -m pytest
 | Variável | Descrição | Exemplo |
 |---|---|---|
 | `DATABASE_URL` | String de conexão do PostgreSQL | `postgresql://govuser:govpassword@localhost:5432/govdb` |
+| `JWT_SECRET_KEY` | Chave secreta para assinatura dos tokens JWT | `gerar_chave_jwt_segura` |
+| `ADMIN_EMAIL` | E-mail do Admin inicial provisionado no startup | `admin@exemplo.com` |
+| `ADMIN_PASSWORD` | Senha do Admin inicial provisionado no startup | `senha-admin-segura` |
+| `FRONTEND_URL` | URL pública do painel web (CORS e links em e-mails) | `https://seu-painel.vercel.app` |
 | `API_BASE_URL` | URL base da API (local ou produção) | `https://gov-oportunidades-scraping.vercel.app` |
 | `API_SECRET_KEY` | Chave secreta compartilhada para rotas internas (`X-API-Key`) | `gerar_chave_secreta_forte` |
 | `SCRAPY_MAIL_HOST` | Host SMTP para envio de e-mails | `smtp.gmail.com` |
@@ -224,8 +184,8 @@ python -m pytest
 | `SCRAPY_MAIL_USER` | Usuário/E-mail remetente | `seu.email@gmail.com` |
 | `SCRAPY_MAIL_PASS` | Senha de App SMTP | `SENHA_APP_16_DIGITOS` |
 | `SCRAPY_MAIL_FROM` | E-mail exibido como remetente | `seu.email@gmail.com` |
-| `OPENROUTER_API_KEY` | *(Opcional)* Chave de API da OpenRouter para resumo com IA | `sk-or-v1-...` |
-| `OPENROUTER_MODEL` | *(Opcional)* Modelo de IA para resumos | `deepseek/deepseek-r1-0528:free` |
+| `OPENROUTER_API_KEY` | Chave de API da OpenRouter para avaliação, termos e resumo | `sk-or-v1-...` |
+| `OPENROUTER_MODEL` | *(Opcional)* Modelo de IA da OpenRouter | `deepseek/deepseek-chat-v3-0324:free` |
 | `OPENROUTER_MAX_TEXT_LENGTH` | *(Opcional)* Limite de caracteres enviados ao LLM | `4000` |
 
 ---
@@ -239,8 +199,8 @@ O repositório inclui um workflow configurado (`.github/workflows/job.yml`) para
 3. Adicione os segredos:
    - `API_BASE_URL` (ex: `https://gov-oportunidades-scraping.vercel.app`)
    - `API_SECRET_KEY` (chave secreta para comunicação interna)
-   - Credenciais SMTP e OpenRouter (se aplicável).
-4. O robô coletará os editais, consultará a API na Vercel e notificará os assinantes cadastrados.
+   - Credenciais OpenRouter (e SMTP se necessário).
+4. O robô coletará os editais, executará a Avaliação de Relevância na API/OpenRouter e disparará notificações consolidadas por e-mail.
 
 ---
 
@@ -257,4 +217,3 @@ Para usar uma conta Gmail como remetente:
 ## 📄 Licença
 
 Distribuído sob a licença MIT. Consulte `LICENSE` para obter mais informações.
-

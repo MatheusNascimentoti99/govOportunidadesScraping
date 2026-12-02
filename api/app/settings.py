@@ -99,3 +99,8 @@ def get_openrouter_api_key() -> str:
 def get_openrouter_model() -> str:
     return os.getenv("OPENROUTER_MODEL", DEFAULT_OPENROUTER_MODEL).strip() or DEFAULT_OPENROUTER_MODEL
 
+
+def get_openrouter_max_text_length() -> int:
+    raw = os.getenv("OPENROUTER_MAX_TEXT_LENGTH", "4000").strip()
+    return max(1, int(raw)) if raw else 4000
+
