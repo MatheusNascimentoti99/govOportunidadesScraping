@@ -1,0 +1,184 @@
+"""
+auth.py – Helpers de hash de senha (bcrypt) e autenticação JWT em cookie HttpOnly.
+"""
+from __future__ import annotations
+
+from datetime import datetime, timedelta, timezone
+import logging
+from typing import Any
+
+import bcrypt
+import jwt
+from fastapi import Depends, HTTPException, Request, Response, status
+
+from .models import get_db
+from .settings import (
+    AUTH_COOKIE_NAME,
+    JWT_ALGORITHM,
+    get_admin_email,
+    get_admin_password,
+    get_jwt_expire_hours,
+    get_jwt_secret_key,
+    is_cookie_secure,
+)
+
+logger = logging.getLogger("uvicorn.error")
+
+
+def hash_password(password: str) -> str:
+    """Gera hash seguro de senha utilizando bcrypt."""
+    hashed = bcrypt.hashpw(password.encode("utf-8"), bcrypt.gensalt())
+    return hashed.decode("utf-8")
+
+
+def verify_password(plain_password: str, password_hash: str) -> bool:
+    """Compara senha em texto plano com o hash bcrypt armazenado."""
+    try:
+        return bcrypt.checkpw(
+            plain_password.encode("utf-8"),
+            password_hash.encode("utf-8"),
+        )
+    except ValueError:
+        return False
+
+
+def _require_jwt_secret() -> str:
+    secret = get_jwt_secret_key()
+    if not secret:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="JWT_SECRET_KEY não configurada no servidor.",
+        )
+    return secret
+
+
+def create_access_token(user_id: int, email: str, role: str) -> str:
+    """Emite um JWT assinado contendo a identidade do Usuário autenticado."""
+    secret = _require_jwt_secret()
+    now = datetime.now(timezone.utc)
+    expires = now + timedelta(hours=get_jwt_expire_hours())
+    payload: dict[str, Any] = {
+        "sub": str(user_id),
+        "email": email,
+        "role": role,
+        "iat": int(now.timestamp()),
+        "exp": int(expires.timestamp()),
+    }
+    return jwt.encode(payload, secret, algorithm=JWT_ALGORITHM)
+
+
+def set_auth_cookie(response: Response, token: str) -> None:
+    """Grava o JWT em cookie HttpOnly no mesmo domínio."""
+    max_age = get_jwt_expire_hours() * 3600
+    response.set_cookie(
+        key=AUTH_COOKIE_NAME,
+        value=token,
+        max_age=max_age,
+        httponly=True,
+        samesite="lax",
+        secure=is_cookie_secure(),
+        path="/",
+    )
+
+
+def clear_auth_cookie(response: Response) -> None:
+    """Remove o cookie HttpOnly de autenticação."""
+    response.delete_cookie(
+        key=AUTH_COOKIE_NAME,
+        httponly=True,
+        samesite="lax",
+        secure=is_cookie_secure(),
+        path="/",
+    )
+
+
+def decode_access_token(token: str) -> dict[str, Any]:
+    """Valida a assinatura e expiração do JWT e retorna seu payload."""
+    secret = _require_jwt_secret()
+    try:
+        payload = jwt.decode(token, secret, algorithms=[JWT_ALGORITHM])
+    except jwt.PyJWTError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Sessão inválida ou expirada.",
+        ) from exc
+
+    if not isinstance(payload, dict) or not payload.get("sub"):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Sessão inválida.",
+        )
+    return payload
+
+
+def get_current_user(request: Request, conn=Depends(get_db)) -> dict[str, Any]:
+    """Resolve o Usuário ativo a partir do cookie HttpOnly JWT."""
+    token = request.cookies.get(AUTH_COOKIE_NAME)
+    if not token:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Autenticação necessária.",
+        )
+
+    payload = decode_access_token(token)
+    try:
+        user_id = int(payload["sub"])
+    except (TypeError, ValueError) as exc:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Sessão inválida.",
+        ) from exc
+
+    with conn.cursor() as cur:
+        cur.execute(
+            """
+            SELECT id, email, role, status
+            FROM users
+            WHERE id = %s
+            LIMIT 1
+            """,
+            (user_id,),
+        )
+        row = cur.fetchone()
+
+    if not row or row[3] != "active":
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Sessão inválida ou Usuário inativo.",
+        )
+
+    return {
+        "id": row[0],
+        "email": row[1],
+        "role": row[2],
+        "status": row[3],
+    }
+
+
+def bootstrap_initial_admin(conn) -> bool:
+    """Provisiona o Admin inicial a partir de ADMIN_EMAIL e ADMIN_PASSWORD de forma idempotente."""
+    admin_email = get_admin_email()
+    admin_password = get_admin_password()
+    if not admin_email or not admin_password:
+        return False
+
+    with conn.cursor() as cur:
+        cur.execute(
+            "SELECT 1 FROM users WHERE email = %s LIMIT 1",
+            (admin_email,),
+        )
+        if cur.fetchone() is not None:
+            return False
+
+        password_hash = hash_password(admin_password)
+        cur.execute(
+            """
+            INSERT INTO users (email, password_hash, role, status)
+            VALUES (%s, %s, %s, %s)
+            ON CONFLICT (email) DO NOTHING
+            """,
+            (admin_email, password_hash, "admin", "active"),
+        )
+        conn.commit()
+    logger.info("Admin inicial provisionado para %s.", admin_email)
+    return True

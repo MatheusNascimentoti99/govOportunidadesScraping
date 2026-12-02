@@ -3,7 +3,6 @@ routes.py – Todos os endpoints FastAPI (públicos + internos) com documentaç�
 """
 from __future__ import annotations
 
-import hashlib
 import json
 import logging
 import secrets
@@ -12,7 +11,7 @@ from datetime import datetime, timezone
 from email.mime.text import MIMEText
 
 import requests
-from fastapi import APIRouter, BackgroundTasks, Depends, Header, HTTPException, Query, status
+from fastapi import APIRouter, BackgroundTasks, Depends, Header, HTTPException, status
 
 from .models import get_db, get_unsubscribe_token_by_email
 from .schemas import (
@@ -24,10 +23,7 @@ from .schemas import (
     NotificationLogResponse,
     NotificationSendRequest,
     NotificationSendResponse,
-    SubscribeRequest,
-    SubscribeResponse,
     SubscribersListResponse,
-    UnsubscribeResponse,
 )
 from .settings import (
     API_SECRET_KEY,
@@ -75,11 +71,6 @@ def verify_api_key(
 # Helpers & Resumo com IA
 # ─────────────────────────────────────────────────────────────────────────────
 
-def _generate_unsubscribe_token(email: str) -> str:
-    rand = secrets.token_hex(16)
-    return hashlib.sha256(f"{email}{rand}".encode()).hexdigest()
-
-
 def _summarize_with_openrouter(text: str) -> str:
     """Gera resumo executivo do texto do edital via OpenRouter."""
     if not OPENROUTER_API_KEY or not text.strip():
@@ -126,41 +117,6 @@ def _summarize_with_openrouter(text: str) -> str:
     except Exception as e:
         logger.error("Erro ao gerar resumo via OpenRouter: %s", e)
         return ""
-
-
-def _send_confirmation_email(email: str, keywords: str) -> None:
-    """
-    Envia e-mail de confirmação de inscrição.
-    Busca o token de desinscrição no banco de dados a partir do e-mail.
-    """
-    if not SMTP_USER or not SMTP_PASS:
-        return
-
-    unsub_token = get_unsubscribe_token_by_email(email)
-    if not unsub_token:
-        return
-
-    unsubscribe_url = f"{APP_BASE_URL}/api/unsubscribe?token={unsub_token}"
-    body = (
-        f"Olá!\n\n"
-        f"Sua inscrição para receber alertas de editais foi confirmada.\n\n"
-        f"Palavras-chave monitoradas: {keywords}\n\n"
-        f"────────────────────────────────────────────\n"
-        f"Para cancelar sua inscrição, acesse:\n{unsubscribe_url}\n\n"
-        f"Equipe GovOportunidades"
-    )
-    msg = MIMEText(body, "plain", "utf-8")
-    msg["Subject"] = "Inscrição confirmada – GovOportunidades"
-    msg["From"] = SMTP_FROM
-    msg["To"] = email
-    try:
-        with smtplib.SMTP(SMTP_HOST, SMTP_PORT, timeout=10) as server:
-            server.ehlo()
-            server.starttls()
-            server.login(SMTP_USER, SMTP_PASS)
-            server.sendmail(SMTP_FROM, [email], msg.as_string())
-    except Exception:
-        pass
 
 
 def _send_opportunity_email(
@@ -221,89 +177,6 @@ def _send_opportunity_email(
     except Exception:
         pass
 
-
-
-# ─────────────────────────────────────────────────────────────────────────────
-# Endpoints Públicos
-# ─────────────────────────────────────────────────────────────────────────────
-
-@router.post(
-    "/api/subscribe",
-    response_model=SubscribeResponse,
-    status_code=status.HTTP_201_CREATED,
-    tags=["Público - Inscrições"],
-    summary="Cadastrar ou atualizar assinatura de alertas",
-    description=(
-        "Cadastra um endereço de e-mail e uma lista de palavras-chave para monitoramento de editais. "
-        "Se o e-mail já existir, as palavras-chave e o status ativo são atualizados. "
-        "Um e-mail de confirmação é enviado em background com o link exclusivo de cancelamento."
-    ),
-    responses={
-        201: {"description": "Inscrição criada ou atualizada com sucesso.", "model": SubscribeResponse},
-        422: {"description": "Erro de validação nos dados enviados (ex: e-mail inválido ou keywords vazias)."},
-        503: {"description": "Banco de dados indisponível.", "model": ErrorResponse},
-    },
-)
-def subscribe(
-    body: SubscribeRequest,
-    background_tasks: BackgroundTasks,
-    conn=Depends(get_db),
-):
-    """Cadastra um novo assinante ou atualiza as palavras-chave de um existente."""
-    token = _generate_unsubscribe_token(body.email)
-    with conn.cursor() as cur:
-        cur.execute(
-            """
-            INSERT INTO subscribers (email, keywords, unsubscribe_token)
-            VALUES (%s, %s, %s)
-            ON CONFLICT (email) DO UPDATE
-                SET keywords          = EXCLUDED.keywords,
-                    active            = TRUE,
-                    unsubscribe_token = EXCLUDED.unsubscribe_token
-            """,
-            (body.email, body.keywords.strip(), token),
-        )
-        conn.commit()
-
-    background_tasks.add_task(_send_confirmation_email, body.email, body.keywords)
-    return {"message": "Inscrição realizada com sucesso!", "email": body.email}
-
-
-@router.get(
-    "/api/unsubscribe",
-    response_model=UnsubscribeResponse,
-    tags=["Público - Inscrições"],
-    summary="Cancelar assinatura de alertas",
-    description="Desativa a assinatura do usuário identificado pelo token exclusivo enviado por e-mail.",
-    responses={
-        200: {"description": "Assinatura cancelada com sucesso.", "model": UnsubscribeResponse},
-        404: {"description": "Token inválido ou assinatura já cancelada.", "model": ErrorResponse},
-        503: {"description": "Banco de dados indisponível.", "model": ErrorResponse},
-    },
-)
-def unsubscribe(
-    token: str = Query(
-        ...,
-        description="Token de cancelamento recebido no rodapé do e-mail de notificação.",
-        examples=["a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90"],
-    ),
-    conn=Depends(get_db),
-):
-    """Cancela a assinatura de um usuário via token."""
-    with conn.cursor() as cur:
-        cur.execute(
-            "UPDATE subscribers SET active = FALSE WHERE unsubscribe_token = %s RETURNING email",
-            (token,),
-        )
-        result = cur.fetchone()
-        conn.commit()
-
-    if not result:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="Token inválido ou assinatura já cancelada.",
-        )
-    return {"message": f"Assinatura de {result[0]} cancelada com sucesso."}
 
 
 # ─────────────────────────────────────────────────────────────────────────────

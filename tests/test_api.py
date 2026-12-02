@@ -60,32 +60,21 @@ def test_health(client):
 
 
 # ─────────────────────────────────────────────────────────────────────────────
-# POST /api/subscribe
+# Endpoints legados removidos (/api/subscribe e /api/unsubscribe)
 # ─────────────────────────────────────────────────────────────────────────────
 
-def test_subscribe_success(client):
+def test_legacy_subscribe_endpoint_removed(client):
     resp = client.post(
         "/api/subscribe",
         json={"email": "user@example.com", "keywords": "engenharia,civil"},
     )
-    assert resp.status_code == 201
-    assert resp.json()["email"] == "user@example.com"
-    assert "Inscrição realizada" in resp.json()["message"]
+    assert resp.status_code == 404
 
 
-def test_subscribe_invalid_email(client):
-    resp = client.post("/api/subscribe", json={"email": "not-an-email", "keywords": "engenharia"})
-    assert resp.status_code == 422
+def test_legacy_unsubscribe_endpoint_removed(client):
+    resp = client.get("/api/unsubscribe")
+    assert resp.status_code == 404
 
-
-def test_subscribe_empty_keywords(client):
-    resp = client.post("/api/subscribe", json={"email": "user@example.com", "keywords": "   "})
-    assert resp.status_code == 422
-
-
-# ─────────────────────────────────────────────────────────────────────────────
-# GET /api/unsubscribe
-# ─────────────────────────────────────────────────────────────────────────────
 
 def _client_with_db(fetchone=None, fetchall=None):
     from api.app.app import app
@@ -98,21 +87,6 @@ def _client_with_db(fetchone=None, fetchall=None):
     app.dependency_overrides[get_db] = override
     client = TestClient(app)
     return app, client
-
-
-def test_unsubscribe_invalid_token():
-    app, c = _client_with_db(fetchone=None)
-    resp = c.get("/api/unsubscribe?token=invalid-token-xyz")
-    app.dependency_overrides.clear()
-    assert resp.status_code == 404
-
-
-def test_unsubscribe_valid_token():
-    app, c = _client_with_db(fetchone=("user@example.com",))
-    resp = c.get("/api/unsubscribe?token=valid-token-abc")
-    app.dependency_overrides.clear()
-    assert resp.status_code == 200
-    assert "cancelada" in resp.json()["message"]
 
 
 # ─────────────────────────────────────────────────────────────────────────────

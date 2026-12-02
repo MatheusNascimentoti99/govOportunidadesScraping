@@ -39,6 +39,21 @@ def _ensure_schema(conn) -> None:
     with conn.cursor() as cur:
         cur.execute(
             """
+            CREATE TABLE IF NOT EXISTS users (
+                id            SERIAL PRIMARY KEY,
+                email         TEXT NOT NULL UNIQUE,
+                password_hash TEXT NOT NULL,
+                role          TEXT NOT NULL DEFAULT 'user'
+                              CHECK (role IN ('user', 'admin')),
+                status        TEXT NOT NULL DEFAULT 'pending'
+                              CHECK (status IN ('pending', 'active', 'rejected', 'disabled')),
+                created_at    TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                updated_at    TIMESTAMPTZ NOT NULL DEFAULT NOW()
+            );
+            """
+        )
+        cur.execute(
+            """
             CREATE TABLE IF NOT EXISTS subscribers (
                 id                SERIAL PRIMARY KEY,
                 email             TEXT NOT NULL UNIQUE,

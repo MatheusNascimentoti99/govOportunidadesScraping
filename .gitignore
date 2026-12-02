@@ -1,5 +1,6 @@
 __pycache__
 mp_env
+.venv
 dbs
 *.json
 *.pid
@@ -8,3 +9,11 @@ dbs
 .env
 !.env.example
 !vercel.json
+!web/*.json
+!web/**/*.json
+web/node_modules
+web/.next
+web/out
+*.tsbuildinfo
+
+.agents
