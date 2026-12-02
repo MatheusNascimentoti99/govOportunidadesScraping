@@ -333,149 +333,136 @@ class OpenRouterResumePipeline:
         return data["choices"][0]["message"]["content"].strip()
 
 
-class SubscriberNotificationPipeline:
+class ConsolidatedNotificationPipeline:
     """
-    Pipeline de notificação baseado em assinantes cadastrados via API.
+    Pipeline de notificação consolidada por (Usuário, Edital) via API interna.
 
-    O scraper não envia e-mails diretamente via SMTP; ele apenas identifica
-    as oportunidades que casam com as palavras-chave dos assinantes e despacha
-    a notificação para o endpoint interno da API FastAPI, que realiza a
-    deduplicação e o envio assíncrono (BackgroundTasks) incluindo o link individual
-    de desinscrição (unsubscribe).
-
-    Fluxo:
-      1. ``open_spider``: busca a lista de assinantes ativos em
-         ``GET /api/internal/subscribers`` (autenticado por X-API-Key).
-      2. ``process_item``: para cada item com ``matched_keywords``, identifica
-         os assinantes interessados e chama ``POST /api/internal/notifications/send``.
-
-    Variáveis de ambiente necessárias:
-      - API_BASE_URL   – URL base da API FastAPI (ex: http://localhost:8000 ou https://seu-app.vercel.app)
-      - API_SECRET_KEY – Chave secreta para autenticação nas rotas internas
+    Consome `approved_evaluations` produzido pelo `RelevanceEvaluationPipeline`,
+    agrupa os Interesses aprovados por `user_id` e envia exatamente uma requisição
+    `POST /api/internal/notifications/send` por par (Usuário, Edital).
     """
+
+    DEFAULT_MAX_TEXT_LENGTH = 4000
 
     def __init__(
         self,
         api_base_url: str,
         api_secret_key: str,
+        max_text_length: int = DEFAULT_MAX_TEXT_LENGTH,
     ):
-        self.api_base_url = api_base_url.rstrip("/")
-        self.api_secret_key = api_secret_key
-        self.subscribers: list[dict] = []
+        self.api_base_url = (api_base_url or "").strip().rstrip("/")
+        self.api_secret_key = (api_secret_key or "").strip()
+        self.max_text_length = max(1, int(max_text_length))
 
     @classmethod
     def from_crawler(cls, crawler):
-        import os
+        api_base_url = (
+            crawler.settings.get("API_BASE_URL") or os.getenv("API_BASE_URL", "")
+        ).strip()
+        api_secret_key = (
+            crawler.settings.get("API_SECRET_KEY") or os.getenv("API_SECRET_KEY", "")
+        ).strip()
+        raw_max_length = crawler.settings.get("OPENROUTER_MAX_TEXT_LENGTH")
+        if raw_max_length is None or raw_max_length == "":
+            raw_max_length = os.getenv(
+                "OPENROUTER_MAX_TEXT_LENGTH", str(cls.DEFAULT_MAX_TEXT_LENGTH)
+            )
         return cls(
-            api_base_url=os.getenv("API_BASE_URL", crawler.settings.get("API_BASE_URL", "")),
-            api_secret_key=os.getenv("API_SECRET_KEY", crawler.settings.get("API_SECRET_KEY", "")),
+            api_base_url=api_base_url,
+            api_secret_key=api_secret_key,
+            max_text_length=int(raw_max_length),
         )
 
-    # ──────────────────────────────────────────────────────────────────────────
-    # Spider lifecycle
-    # ──────────────────────────────────────────────────────────────────────────
-
     def open_spider(self, spider):
-        """Obtém a lista de assinantes ativos da API antes de iniciar o crawl."""
         if not self.api_base_url or not self.api_secret_key:
             spider.logger.warning(
-                "SubscriberNotificationPipeline: API_BASE_URL ou API_SECRET_KEY "
-                "não configurados. Pipeline desabilitado."
+                "ConsolidatedNotificationPipeline: API_BASE_URL ou API_SECRET_KEY "
+                "não configurados. Pipeline de notificações desabilitado."
             )
-            return
-
-        url = f"{self.api_base_url}/api/internal/subscribers"
-        try:
-            resp = requests.get(
-                url,
-                headers={"X-API-Key": self.api_secret_key},
-                timeout=30,
-            )
-            resp.raise_for_status()
-            data = resp.json()
-            self.subscribers = data.get("subscribers", [])
-            spider.logger.info(
-                f"SubscriberNotificationPipeline: {len(self.subscribers)} assinante(s) carregado(s)."
-            )
-        except Exception as e:
-            spider.logger.error(
-                f"SubscriberNotificationPipeline: falha ao buscar assinantes: {e}"
-            )
-            self.subscribers = []
-
-    # ──────────────────────────────────────────────────────────────────────────
-    # Item processing
-    # ──────────────────────────────────────────────────────────────────────────
 
     def process_item(self, item, spider):
-        if not self.subscribers:
+        if not self.api_base_url or not self.api_secret_key:
             return item
 
         adapter = ItemAdapter(item)
-        item_keywords: list[str] = [
-            kw.strip().lower() for kw in (adapter.get("matched_keywords") or []) if kw and kw.strip()
-        ]
-        if not item_keywords:
-            text_l = (adapter.get("text") or "").lower()
-            all_sub_kws = {
-                kw.strip().lower()
-                for sub in self.subscribers
-                for kw in sub.get("keywords", [])
-                if kw and kw.strip()
-            }
-            item_keywords = [kw for kw in all_sub_kws if kw in text_l]
-            if item_keywords:
-                adapter["matched_keywords"] = item_keywords
-
-        if not item_keywords:
+        approved_evaluations = adapter.get("approved_evaluations") or []
+        if not approved_evaluations:
             return item
 
-        url = adapter.get("url") or ""
+        edital_url = (adapter.get("url") or "").strip()
+        if not edital_url:
+            return item
+
+        grouped_by_user: dict[int, list[dict]] = {}
+        seen_interests_by_user: dict[int, set[int]] = {}
+        for entry in approved_evaluations:
+            user_id = entry.get("user_id")
+            interest_id = entry.get("interest_id")
+            if user_id is None or interest_id is None:
+                continue
+            title = (entry.get("interest_title") or entry.get("title") or "").strip()
+            if not title:
+                continue
+            justification = (entry.get("justification") or "").strip()
+
+            uid = int(user_id)
+            iid = int(interest_id)
+            seen = seen_interests_by_user.setdefault(uid, set())
+            if iid in seen:
+                continue
+            seen.add(iid)
+
+            grouped_by_user.setdefault(uid, []).append(
+                {
+                    "interest_id": iid,
+                    "title": title,
+                    "justification": justification,
+                }
+            )
+
+        if not grouped_by_user:
+            return item
+
         text = adapter.get("text") or ""
         summary = adapter.get("summary") or ""
-
-        for subscriber in self.subscribers:
-            email: str = subscriber["email"]
-            sub_keywords: list[str] = [
-                kw.strip().lower() for kw in subscriber.get("keywords", []) if kw and kw.strip()
-            ]
-
-            # Verifica se alguma keyword do assinante bate com o edital
-            matching = [kw for kw in sub_keywords if kw in item_keywords]
-            if not matching:
-                continue
-
-            # Despacha notificação para a API (envio assíncrono com dedup e token de unsubscribe)
-            self._dispatch_notification(url, email, matching, summary, text, spider)
+        for user_id, approved_interests in grouped_by_user.items():
+            self._dispatch_notification(
+                edital_url=edital_url,
+                user_id=user_id,
+                approved_interests=approved_interests,
+                summary=summary,
+                text=text,
+                spider=spider,
+            )
 
         return item
 
-    # ──────────────────────────────────────────────────────────────────────────
-    # Helpers
-    # ──────────────────────────────────────────────────────────────────────────
-
     def _dispatch_notification(
         self,
+        *,
         edital_url: str,
-        subscriber_email: str,
-        matched_keywords: list[str],
+        user_id: int,
+        approved_interests: list[dict],
         summary: str,
         text: str,
         spider,
     ) -> bool:
-        """Despacha a notificação para a API FastAPI."""
+        """Despacha uma única notificação consolidada para a API FastAPI."""
         endpoint = f"{self.api_base_url}/api/internal/notifications/send"
         payload = {
+            "user_id": user_id,
             "edital_url": edital_url,
-            "subscriber_email": subscriber_email,
-            "matched_keywords": matched_keywords,
+            "approved_interests": approved_interests,
             "summary": summary or "",
-            "text": text[:4000] if text else "",
+            "text": text[: self.max_text_length] if text else "",
         }
         try:
             resp = requests.post(
                 endpoint,
-                headers={"X-API-Key": self.api_secret_key, "Content-Type": "application/json"},
+                headers={
+                    "X-API-Key": self.api_secret_key,
+                    "Content-Type": "application/json",
+                },
                 data=json.dumps(payload),
                 timeout=15,
             )
@@ -484,16 +471,31 @@ class SubscriberNotificationPipeline:
             status_val = data.get("status")
             if status_val == "already_sent":
                 spider.logger.debug(
-                    f"SubscriberNotificationPipeline: [{subscriber_email}] já notificado para {edital_url}. Pulando."
+                    "ConsolidatedNotificationPipeline: Usuário %s já notificado para %s. Pulando.",
+                    user_id,
+                    edital_url,
+                )
+            elif status_val == "ignored":
+                spider.logger.info(
+                    "ConsolidatedNotificationPipeline: notificação ignorada para Usuário %s (%s): %s",
+                    user_id,
+                    edital_url,
+                    data.get("message", ""),
                 )
             elif status_val == "queued":
                 spider.logger.info(
-                    f"SubscriberNotificationPipeline: notificação enfileirada na API para [{subscriber_email}] ({edital_url})."
+                    "ConsolidatedNotificationPipeline: notificação consolidada (%d Interesse(s)) enfileirada para Usuário %s (%s).",
+                    len(approved_interests),
+                    user_id,
+                    edital_url,
                 )
             return True
         except Exception as e:
             spider.logger.error(
-                f"SubscriberNotificationPipeline: falha ao despachar notificação para [{subscriber_email}]: {e}"
+                "ConsolidatedNotificationPipeline: falha ao despachar notificação para Usuário %s (%s): %s",
+                user_id,
+                edital_url,
+                e,
             )
             return False
 
@@ -727,6 +729,9 @@ class RelevanceEvaluationPipeline:
 
         approved_evaluations: list[dict] = []
         if new_evaluations:
+            interests_by_id = {
+                interest["id"]: interest for interest in self.active_interests
+            }
             if self._persist_evaluations(new_evaluations, spider):
                 for ev in new_evaluations:
                     key = (
@@ -737,7 +742,14 @@ class RelevanceEvaluationPipeline:
                     self.evaluated_keys.add(key)
                     self.existing_evaluations[key] = ev
                     if ev["decision"] == "approved":
-                        approved_evaluations.append(ev)
+                        interest = interests_by_id.get(ev["interest_id"], {})
+                        approved_evaluations.append(
+                            {
+                                **ev,
+                                "user_id": interest.get("user_id"),
+                                "interest_title": interest.get("title", ""),
+                            }
+                        )
 
         adapter["approved_evaluations"] = approved_evaluations
         return item

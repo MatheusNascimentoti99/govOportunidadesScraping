@@ -3,13 +3,22 @@ email_service.py – Envio de e-mails transacionais via SMTP (decisão de cadast
 """
 from __future__ import annotations
 
+import json
 import logging
 import smtplib
 from email.mime.text import MIMEText
-from typing import Literal
+from typing import Any, Literal, Sequence
 from urllib.parse import quote
 
-from .settings import get_frontend_url, get_smtp_config
+import requests
+
+from .settings import (
+    get_frontend_url,
+    get_openrouter_api_key,
+    get_openrouter_max_text_length,
+    get_openrouter_model,
+    get_smtp_config,
+)
 
 logger = logging.getLogger("uvicorn.error")
 
@@ -127,6 +136,134 @@ def send_password_changed_email(email: str) -> None:
     except Exception as exc:
         logger.error(
             "Erro ao enviar e-mail de confirmação de alteração de senha para %s: %s",
+            email,
+            exc,
+        )
+
+
+def summarize_edital_with_openrouter(text: str) -> str:
+    """Gera resumo executivo do texto do Edital via OpenRouter."""
+    api_key = get_openrouter_api_key()
+    if not api_key or not text.strip():
+        logger.warning("API Key da OpenRouter não configurada ou texto vazio. Resumo não gerado.")
+        return ""
+
+    truncated_text = text[: get_openrouter_max_text_length()]
+    headers = {
+        "Authorization": f"Bearer {api_key}",
+        "Content-Type": "application/json",
+        "HTTP-Referer": "https://github.com/MatheusNascimentoti99/govOportunidadesScraping",
+        "X-Title": "GovOportunidades API",
+    }
+    payload = {
+        "model": get_openrouter_model(),
+        "messages": [
+            {
+                "role": "system",
+                "content": (
+                    "Você é um assistente especializado em resumo de textos de oportunidades e editais "
+                    "do governo brasileiro. Resuma o texto do edital de forma "
+                    "clara e objetiva em português, destacando: objeto da "
+                    "oportunidade, órgão responsável, local, prazos/datas principais "
+                    "e requisitos básicos. Máximo 300 palavras. "
+                    "O texto deve ser formatado de forma limpa para leitura em e-mail."
+                ),
+            },
+            {
+                "role": "user",
+                "content": f"Resuma o seguinte edital:\n\n{truncated_text}",
+            },
+        ],
+    }
+    try:
+        resp = requests.post(
+            "https://openrouter.ai/api/v1/chat/completions",
+            headers=headers,
+            data=json.dumps(payload),
+            timeout=45,
+        )
+        resp.raise_for_status()
+        data = resp.json()
+        return str(data["choices"][0]["message"]["content"]).strip()
+    except Exception as exc:
+        logger.error("Erro ao gerar resumo via OpenRouter: %s", exc)
+        return ""
+
+
+def send_consolidated_notification_email(
+    *,
+    email: str,
+    edital_url: str,
+    approved_interests: Sequence[dict[str, Any]],
+    summary: str = "",
+    text: str = "",
+) -> None:
+    """
+    Envia um único e-mail consolidado por (Usuário, Edital) com link, resumo,
+    Interesses aprovados com justificativa e link para o painel web.
+    """
+    smtp = get_smtp_config()
+    if not smtp.is_configured:
+        logger.warning(
+            "Credenciais SMTP não configuradas. Notificação consolidada não enviada para %s.",
+            email,
+        )
+        return
+
+    final_summary = summary.strip()
+    if not final_summary and text.strip():
+        final_summary = summarize_edital_with_openrouter(text)
+
+    if final_summary:
+        details = final_summary
+    elif text.strip():
+        details = f"Texto inicial:\n{text.strip()[:500]}"
+    else:
+        details = "Detalhes disponíveis no link do Edital."
+
+    interest_blocks: list[str] = []
+    titles: list[str] = []
+    for item in approved_interests:
+        title = str(item.get("title", "")).strip() or "Interesse"
+        justification = (
+            str(item.get("justification", "")).strip()
+            or "Aprovado na Avaliação de Relevância."
+        )
+        titles.append(title)
+        interest_blocks.append(f"- {title}\n  Justificativa: {justification}")
+
+    interests_section = "\n\n".join(interest_blocks)
+    panel_url = get_frontend_url()
+
+    if len(titles) == 1:
+        subject = f"Novo Edital relevante: {titles[0]}"
+        intro = "Encontramos um novo Edital relevante para o seu Interesse:"
+    else:
+        preview = ", ".join(titles[:2])
+        suffix = f" (+{len(titles) - 2})" if len(titles) > 2 else ""
+        subject = f"Novo Edital relevante para {len(titles)} Interesses: {preview}{suffix}"
+        intro = "Encontramos um novo Edital relevante para os seus Interesses:"
+
+    body = (
+        "Olá!\n\n"
+        f"{intro}\n\n"
+        f"Link do Edital:\n{edital_url}\n\n"
+        "Resumo do Edital:\n"
+        f"{details}\n\n"
+        "Interesses aprovados e justificativas:\n"
+        f"{interests_section}\n\n"
+        "────────────────────────────────────────────\n"
+        "Para gerenciar ou pausar seus Interesses, acesse o painel web:\n"
+        f"{panel_url}\n\n"
+        "Equipe GovOportunidades"
+    )
+
+    try:
+        _send_plain_text_email(smtp, email, subject, body)
+    except Exception as exc:
+        logger.error(
+            "Erro ao enviar e-mail consolidado de Edital (%s) para %s: %s",
+            edital_url,
             email,
             exc,
         )

@@ -1,394 +1,393 @@
 """
-Testes da API FastAPI – tests/test_api.py
-==========================================
+Testes HTTP da API FastAPI (Health, remoção de rotas legadas e Notificações consolidadas) – tests/test_api.py
+=============================================================================================================
+Testa pela fronteira HTTP (`TestClient` + `FakeUsersDB`) com mocks apenas nas fronteiras
+externas (`smtplib.SMTP` e `requests.post` para OpenRouter).
 """
 from __future__ import annotations
 
 from unittest.mock import MagicMock, patch
 
 import pytest
+import requests
 from fastapi.testclient import TestClient
 
+from api.app.auth import hash_password
+from tests.conftest import FakeUsersDB, decode_sent_email
 
-# ─────────────────────────────────────────────────────────────────────────────
-# Fixtures
-# ─────────────────────────────────────────────────────────────────────────────
+INTERNAL_API_KEY = "test-secret-key"
+INTERNAL_HEADERS = {"X-API-Key": INTERNAL_API_KEY}
+
 
 @pytest.fixture(autouse=True)
-def patch_env(monkeypatch):
-    monkeypatch.setenv("DATABASE_URL", "postgresql://fake:fake@localhost/fakedb")
-    monkeypatch.setenv("API_SECRET_KEY", "test-secret-key")
-    monkeypatch.setenv("SCRAPY_MAIL_HOST", "")
-    monkeypatch.setenv("SCRAPY_MAIL_USER", "")
-    monkeypatch.setenv("SCRAPY_MAIL_PASS", "")
+def configure_internal_api_key(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("API_SECRET_KEY", INTERNAL_API_KEY)
 
 
-def _make_mock_conn(fetchone_result=None, fetchall_result=None):
-    mock_cursor = MagicMock()
-    mock_cursor.__enter__ = lambda s: s
-    mock_cursor.__exit__ = MagicMock(return_value=False)
-    mock_cursor.fetchone.return_value = fetchone_result
-    mock_cursor.fetchall.return_value = fetchall_result or []
-    mock_conn = MagicMock()
-    mock_conn.cursor.return_value = mock_cursor
-    return mock_conn, mock_cursor
-
-
-@pytest.fixture
-def client():
-    from api.app.app import app
-    from api.app.models import get_db
-
-    def override_get_db():
-        conn, _ = _make_mock_conn()
-        yield conn
-
-    app.dependency_overrides[get_db] = override_get_db
-    with TestClient(app) as c:
-        yield c
-    app.dependency_overrides.clear()
+def _notification_payload(
+    *,
+    user_id: int,
+    edital_url: str = "https://oportunidades.sigepe.gov.br/edital/123",
+    approved_interests: list[dict] | None = None,
+    summary: str = "",
+    text: str = "Texto completo do Edital de oportunidade governamental.",
+) -> dict:
+    return {
+        "user_id": user_id,
+        "edital_url": edital_url,
+        "approved_interests": approved_interests
+        if approved_interests is not None
+        else [
+            {
+                "interest_id": 10,
+                "title": "Ciência de Dados",
+                "justification": "O Edital prevê atuação com análise de dados e IA.",
+            }
+        ],
+        "summary": summary,
+        "text": text,
+    }
 
 
 # ─────────────────────────────────────────────────────────────────────────────
-# Health check
+# Health check & remoção definitiva das rotas legadas
 # ─────────────────────────────────────────────────────────────────────────────
 
-def test_health(client):
+def test_health(client: TestClient):
     resp = client.get("/api/health")
     assert resp.status_code == 200
     assert resp.json()["status"] == "ok"
 
 
-# ─────────────────────────────────────────────────────────────────────────────
-# Endpoints legados removidos (/api/subscribe e /api/unsubscribe)
-# ─────────────────────────────────────────────────────────────────────────────
-
-def test_legacy_subscribe_endpoint_removed(client):
-    resp = client.post(
-        "/api/subscribe",
-        json={"email": "user@example.com", "keywords": "engenharia,civil"},
+def test_legacy_public_and_internal_endpoints_removed(client: TestClient):
+    assert (
+        client.post(
+            "/api/subscribe",
+            json={"email": "user@example.com", "keywords": "engenharia,civil"},
+        ).status_code
+        == 404
     )
-    assert resp.status_code == 404
-
-
-def test_legacy_unsubscribe_endpoint_removed(client):
-    resp = client.get("/api/unsubscribe")
-    assert resp.status_code == 404
-
-
-def _client_with_db(fetchone=None, fetchall=None):
-    from api.app.app import app
-    from api.app.models import get_db
-
-    def override():
-        conn, _ = _make_mock_conn(fetchone_result=fetchone, fetchall_result=fetchall)
-        yield conn
-
-    app.dependency_overrides[get_db] = override
-    client = TestClient(app)
-    return app, client
-
-
-# ─────────────────────────────────────────────────────────────────────────────
-# Autenticação das rotas internas
-# ─────────────────────────────────────────────────────────────────────────────
-
-def test_internal_requires_api_key(client):
-    resp = client.get("/api/internal/subscribers")
-    assert resp.status_code == 422
-
-
-def test_internal_wrong_api_key(client):
-    resp = client.get("/api/internal/subscribers", headers={"X-API-Key": "wrong-key"})
-    assert resp.status_code == 403
-
-
-def test_internal_correct_api_key():
-    app, c = _client_with_db(fetchall=[("a@b.com", "engenharia,civil"), ("c@d.com", "TI")])
-    resp = c.get("/api/internal/subscribers", headers={"X-API-Key": "test-secret-key"})
-    app.dependency_overrides.clear()
-    assert resp.status_code == 200
-    data = resp.json()
-    assert data["total"] == 2
-    assert data["subscribers"][0]["email"] == "a@b.com"
-    assert "engenharia" in data["subscribers"][0]["keywords"]
-
-
-# ─────────────────────────────────────────────────────────────────────────────
-# POST /api/internal/notifications/check-dedup
-# ─────────────────────────────────────────────────────────────────────────────
-
-def test_check_dedup_not_sent():
-    app, c = _client_with_db(fetchone=None)
-    resp = c.post(
-        "/api/internal/notifications/check-dedup",
-        headers={"X-API-Key": "test-secret-key"},
-        json={"edital_url": "https://example.com/edital/1", "subscriber_email": "a@b.com"},
+    assert client.get("/api/unsubscribe").status_code == 404
+    assert (
+        client.get("/api/internal/subscribers", headers=INTERNAL_HEADERS).status_code == 404
     )
-    app.dependency_overrides.clear()
-    assert resp.status_code == 200
-    assert resp.json()["already_sent"] is False
-
-
-def test_check_dedup_already_sent():
-    app, c = _client_with_db(fetchone=(1,))
-    resp = c.post(
-        "/api/internal/notifications/check-dedup",
-        headers={"X-API-Key": "test-secret-key"},
-        json={"edital_url": "https://example.com/edital/1", "subscriber_email": "a@b.com"},
+    assert (
+        client.post(
+            "/api/internal/notifications/check-dedup",
+            headers=INTERNAL_HEADERS,
+            json={"edital_url": "https://example.com/1", "subscriber_email": "a@b.com"},
+        ).status_code
+        == 404
     )
-    app.dependency_overrides.clear()
-    assert resp.status_code == 200
-    assert resp.json()["already_sent"] is True
-
-
-# ─────────────────────────────────────────────────────────────────────────────
-# POST /api/internal/notifications/log
-# ─────────────────────────────────────────────────────────────────────────────
-
-def test_log_notification():
-    app, c = _client_with_db()
-    resp = c.post(
-        "/api/internal/notifications/log",
-        headers={"X-API-Key": "test-secret-key"},
-        json={"edital_url": "https://example.com/edital/1", "subscriber_email": "a@b.com"},
+    assert (
+        client.post(
+            "/api/internal/notifications/log",
+            headers=INTERNAL_HEADERS,
+            json={"edital_url": "https://example.com/1", "subscriber_email": "a@b.com"},
+        ).status_code
+        == 404
     )
-    app.dependency_overrides.clear()
-    assert resp.status_code == 201
-    assert "registrada" in resp.json()["message"]
 
 
 # ─────────────────────────────────────────────────────────────────────────────
-# POST /api/internal/notifications/send (Async Background Dispatch)
+# Autenticação X-API-Key e validação de payload em POST /api/internal/notifications/send
 # ─────────────────────────────────────────────────────────────────────────────
 
-def test_send_notification_queued():
-    """Notificação válida deve ser enfileirada e agendar envio assíncrono."""
-    # 1ª consulta (dedup): None; 2ª consulta (active subscriber): (1,)
-    mock_cursor = MagicMock()
-    mock_cursor.__enter__ = lambda s: s
-    mock_cursor.__exit__ = MagicMock(return_value=False)
-    mock_cursor.fetchone.side_effect = [None, (1,)]
-    mock_conn = MagicMock()
-    mock_conn.cursor.return_value = mock_cursor
+def test_send_notification_requires_valid_api_key(
+    client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    payload = _notification_payload(user_id=1)
 
-    from api.app.app import app
-    from api.app.models import get_db
+    assert client.post("/api/internal/notifications/send", json=payload).status_code == 422
+    assert (
+        client.post(
+            "/api/internal/notifications/send",
+            headers={"X-API-Key": "wrong-key"},
+            json=payload,
+        ).status_code
+        == 403
+    )
 
-    def override():
-        yield mock_conn
+    monkeypatch.setenv("API_SECRET_KEY", "")
+    assert (
+        client.post(
+            "/api/internal/notifications/send",
+            headers=INTERNAL_HEADERS,
+            json=payload,
+        ).status_code
+        == 503
+    )
 
-    app.dependency_overrides[get_db] = override
-    with patch("api.app.routes._send_opportunity_email") as mock_email:
-        client = TestClient(app)
+
+def test_send_notification_validates_required_fields(client: TestClient):
+    assert (
+        client.post(
+            "/api/internal/notifications/send",
+            headers=INTERNAL_HEADERS,
+            json=_notification_payload(user_id=1, approved_interests=[]),
+        ).status_code
+        == 422
+    )
+    assert (
+        client.post(
+            "/api/internal/notifications/send",
+            headers=INTERNAL_HEADERS,
+            json=_notification_payload(user_id=1, edital_url="   "),
+        ).status_code
+        == 422
+    )
+    assert (
+        client.post(
+            "/api/internal/notifications/send",
+            headers=INTERNAL_HEADERS,
+            json=_notification_payload(user_id=0),
+        ).status_code
+        == 422
+    )
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Validação de Usuário ativo (status == 'approved')
+# ─────────────────────────────────────────────────────────────────────────────
+
+@pytest.mark.parametrize("user_status", ["pending", "rejected", "missing"])
+def test_send_notification_ignores_non_approved_or_missing_user(
+    client: TestClient,
+    fake_db: FakeUsersDB,
+    user_status: str,
+):
+    if user_status == "missing":
+        user_id = 999
+    else:
+        user = fake_db.add_user(
+            email=f"{user_status}@gov.br",
+            password_hash=hash_password("senha-segura-123"),
+            role="user",
+            status=user_status,
+        )
+        user_id = user["id"]
+
+    with patch("smtplib.SMTP") as smtp_mock, patch("requests.post") as openrouter_mock:
         resp = client.post(
             "/api/internal/notifications/send",
-            headers={"X-API-Key": "test-secret-key"},
-            json={
-                "edital_url": "https://example.com/edital/99",
-                "subscriber_email": "user@example.com",
-                "matched_keywords": ["engenharia", "civil"],
-                "summary": "Resumo do edital",
-                "text": "Texto completo...",
-            },
+            headers=INTERNAL_HEADERS,
+            json=_notification_payload(user_id=user_id),
         )
-    app.dependency_overrides.clear()
-
-    assert resp.status_code == 202
-    assert resp.json()["status"] == "queued"
-    mock_email.assert_called_once_with(
-        "user@example.com",
-        "https://example.com/edital/99",
-        ["engenharia", "civil"],
-        "Resumo do edital",
-        "Texto completo...",
-    )
-
-
-def test_send_notification_already_sent():
-    """Se já foi enviada notificação para a mesma URL/email, retorna already_sent sem agendar envio."""
-    mock_cursor = MagicMock()
-    mock_cursor.__enter__ = lambda s: s
-    mock_cursor.__exit__ = MagicMock(return_value=False)
-    mock_cursor.fetchone.return_value = (1,)  # já existe no log
-    mock_conn = MagicMock()
-    mock_conn.cursor.return_value = mock_cursor
-
-    from api.app.app import app
-    from api.app.models import get_db
-
-    def override():
-        yield mock_conn
-
-    app.dependency_overrides[get_db] = override
-    with patch("api.app.routes._send_opportunity_email") as mock_email:
-        client = TestClient(app)
-        resp = client.post(
-            "/api/internal/notifications/send",
-            headers={"X-API-Key": "test-secret-key"},
-            json={
-                "edital_url": "https://example.com/edital/99",
-                "subscriber_email": "user@example.com",
-            },
-        )
-    app.dependency_overrides.clear()
-
-    assert resp.status_code == 202
-    assert resp.json()["status"] == "already_sent"
-    mock_email.assert_not_called()
-
-
-def test_send_notification_inactive_or_unknown_subscriber():
-    """Se o assinante não for encontrado ou estiver inativo, não agenda envio."""
-    mock_cursor = MagicMock()
-    mock_cursor.__enter__ = lambda s: s
-    mock_cursor.__exit__ = MagicMock(return_value=False)
-    # 1ª consulta (dedup): None; 2ª consulta (active subscriber): None (não encontrado)
-    mock_cursor.fetchone.side_effect = [None, None]
-    mock_conn = MagicMock()
-    mock_conn.cursor.return_value = mock_cursor
-
-    from api.app.app import app
-    from api.app.models import get_db
-
-    def override():
-        yield mock_conn
-
-    app.dependency_overrides[get_db] = override
-    with patch("api.app.routes._send_opportunity_email") as mock_email:
-        client = TestClient(app)
-        resp = client.post(
-            "/api/internal/notifications/send",
-            headers={"X-API-Key": "test-secret-key"},
-            json={
-                "edital_url": "https://example.com/edital/99",
-                "subscriber_email": "unknown@example.com",
-            },
-        )
-    app.dependency_overrides.clear()
 
     assert resp.status_code == 202
     assert resp.json()["status"] == "ignored"
-    mock_email.assert_not_called()
+    assert fake_db.notifications == []
+    smtp_mock.assert_not_called()
+    openrouter_mock.assert_not_called()
 
 
-def test_opportunity_email_body_contains_unsubscribe_link(monkeypatch):
-    """Verifica que o e-mail montado por _send_opportunity_email contém o link de unsubscribe correto buscando o token no banco."""
-    from api.app.routes import _send_opportunity_email
+# ─────────────────────────────────────────────────────────────────────────────
+# Envio consolidado, conteúdo do e-mail (OpenRouter/SMTP) e deduplicação
+# ─────────────────────────────────────────────────────────────────────────────
 
-    monkeypatch.setenv("SCRAPY_MAIL_USER", "sender@test.com")
-    monkeypatch.setenv("SCRAPY_MAIL_PASS", "pass123")
-    monkeypatch.setenv("API_BASE_URL", "https://meu-app.vercel.app")
-
-    sent_messages = []
-
-    mock_server = MagicMock()
-    mock_server.__enter__ = lambda s: s
-    mock_server.__exit__ = MagicMock(return_value=False)
-
-    def fake_sendmail(sender, recipients, msg_str):
-        sent_messages.append((sender, recipients, msg_str))
-
-    mock_server.sendmail = fake_sendmail
-
-    with patch("smtplib.SMTP", return_value=mock_server), \
-         patch("api.app.routes.get_unsubscribe_token_by_email", return_value="tok_secret_999") as mock_lookup, \
-         patch("api.app.routes.SMTP_USER", "sender@test.com"), \
-         patch("api.app.routes.SMTP_PASS", "pass123"), \
-         patch("api.app.routes.APP_BASE_URL", "https://meu-app.vercel.app"):
-        _send_opportunity_email(
-            email="subscriber@example.com",
-            edital_url="https://example.com/edital/500",
-            matched_keywords=["dados", "ia"],
-            summary="Oportunidade para Cientista de Dados.",
-            text="Texto de teste...",
-        )
-
-    mock_lookup.assert_called_once_with("subscriber@example.com")
-    assert len(sent_messages) == 1
-    _, recipients, msg_raw = sent_messages[0]
-    import email
-    msg_obj = email.message_from_string(msg_raw)
-    payload_bytes = msg_obj.get_payload(decode=True)
-    msg_decoded = payload_bytes.decode("utf-8") if payload_bytes else msg_raw
-
-    assert "subscriber@example.com" in recipients
-    assert "https://meu-app.vercel.app/api/unsubscribe?token=tok_secret_999" in msg_decoded
-    assert "Oportunidade para Cientista de Dados." in msg_decoded
-    assert "https://example.com/edital/500" in msg_decoded
-
-
-def test_api_summarize_with_openrouter_success():
-    """Verifica que _summarize_with_openrouter chama a API e retorna o conteúdo gerado."""
-    from api.app.routes import _summarize_with_openrouter
-
-    mock_resp = MagicMock()
-    mock_resp.json.return_value = {
-        "choices": [{"message": {"content": "Resumo gerado pelo OpenRouter na API."}}]
+def _mock_openrouter_summary_response(summary_text: str) -> MagicMock:
+    resp = MagicMock()
+    resp.status_code = 200
+    resp.raise_for_status = MagicMock()
+    resp.json.return_value = {
+        "choices": [{"message": {"content": summary_text}}],
     }
-    mock_resp.raise_for_status = MagicMock()
-
-    with patch("api.app.routes.OPENROUTER_API_KEY", "test-sk-123"), \
-         patch("requests.post", return_value=mock_resp) as mock_post:
-        summary = _summarize_with_openrouter("Texto completo do edital governamental.")
-
-    assert summary == "Resumo gerado pelo OpenRouter na API."
-    mock_post.assert_called_once()
+    return resp
 
 
-def test_api_summarize_with_openrouter_missing_key():
-    """Se OPENROUTER_API_KEY estiver vazia, retorna string vazia sem fazer requisição HTTP."""
-    from api.app.routes import _summarize_with_openrouter
+def test_send_notification_sends_single_consolidated_email_with_openrouter_summary_and_deduplicates(
+    client: TestClient,
+    fake_db: FakeUsersDB,
+):
+    user = fake_db.add_user(
+        email="pesquisadora@gov.br",
+        password_hash=hash_password("senha-segura-123"),
+        role="user",
+        status="approved",
+    )
+    other_user = fake_db.add_user(
+        email="outro@gov.br",
+        password_hash=hash_password("senha-segura-123"),
+        role="user",
+        status="approved",
+    )
+    edital_url = "https://oportunidades.sigepe.gov.br/edital/900"
+    payload = _notification_payload(
+        user_id=user["id"],
+        edital_url=edital_url,
+        approved_interests=[
+            {
+                "interest_id": 10,
+                "title": "Ciência de Dados no Setor Público",
+                "justification": "Prevê contratação de cientistas de dados para o ministério.",
+            },
+            {
+                "interest_id": 11,
+                "title": "Governança de IA",
+                "justification": "Inclui implantação de modelos de IA e governança algorítmica.",
+            },
+            {
+                "interest_id": 10,
+                "title": "Ciência de Dados no Setor Público",
+                "justification": "Duplicata que não deve se repetir no e-mail.",
+            },
+        ],
+        summary="",
+        text="Edital para seleção de especialistas em ciência de dados e inteligência artificial.",
+    )
 
-    with patch("api.app.routes.OPENROUTER_API_KEY", ""), \
-         patch("requests.post") as mock_post:
-        summary = _summarize_with_openrouter("Texto do edital.")
-
-    assert summary == ""
-    mock_post.assert_not_called()
-
-
-def test_opportunity_email_invokes_openrouter_when_summary_empty(monkeypatch):
-    """Quando summary vem vazio mas text existe, _send_opportunity_email chama _summarize_with_openrouter."""
-    from api.app.routes import _send_opportunity_email
-
-    monkeypatch.setenv("SCRAPY_MAIL_USER", "sender@test.com")
-    monkeypatch.setenv("SCRAPY_MAIL_PASS", "pass123")
-    monkeypatch.setenv("API_BASE_URL", "https://meu-app.vercel.app")
-
-    sent_messages = []
-    mock_server = MagicMock()
-    mock_server.__enter__ = lambda s: s
-    mock_server.__exit__ = MagicMock(return_value=False)
-
-    def fake_sendmail(sender, recipients, msg_str):
-        sent_messages.append((sender, recipients, msg_str))
-
-    mock_server.sendmail = fake_sendmail
-
-    with patch("smtplib.SMTP", return_value=mock_server), \
-         patch("api.app.routes.get_unsubscribe_token_by_email", return_value="tok_123"), \
-         patch("api.app.routes.SMTP_USER", "sender@test.com"), \
-         patch("api.app.routes.SMTP_PASS", "pass123"), \
-         patch("api.app.routes.APP_BASE_URL", "https://meu-app.vercel.app"), \
-         patch("api.app.routes._summarize_with_openrouter", return_value="Resumo automático via API") as mock_ai:
-        _send_opportunity_email(
-            email="user@test.com",
-            edital_url="https://example.com/edital/777",
-            matched_keywords=["ia"],
-            summary="",
-            text="Texto de edital extenso...",
+    with (
+        patch("smtplib.SMTP") as smtp_mock,
+        patch(
+            "requests.post",
+            return_value=_mock_openrouter_summary_response(
+                "Resumo executivo: seleção para projetos de dados e IA até 30/06."
+            ),
+        ) as openrouter_mock,
+    ):
+        resp = client.post(
+            "/api/internal/notifications/send",
+            headers=INTERNAL_HEADERS,
+            json=payload,
         )
 
-    mock_ai.assert_called_once_with("Texto de edital extenso...")
-    assert len(sent_messages) == 1
-    _, _, msg_raw = sent_messages[0]
-    import email
-    msg_obj = email.message_from_string(msg_raw)
-    payload_bytes = msg_obj.get_payload(decode=True)
-    msg_decoded = payload_bytes.decode("utf-8") if payload_bytes else msg_raw
-    assert "Resumo automático via API" in msg_decoded
+    assert resp.status_code == 202
+    assert resp.json()["status"] == "queued"
+    assert len(fake_db.notifications) == 1
+    assert fake_db.notifications[0]["user_id"] == user["id"]
+    assert fake_db.notifications[0]["edital_url"] == edital_url
+
+    openrouter_mock.assert_called_once()
+    _, recipients, subject, body = decode_sent_email(smtp_mock)
+    assert recipients == ["pesquisadora@gov.br"]
+    assert "Ciência de Dados no Setor Público" in subject
+    assert edital_url in body
+    assert "Resumo executivo: seleção para projetos de dados e IA até 30/06." in body
+    assert body.count("Ciência de Dados no Setor Público") == 1
+    assert "Prevê contratação de cientistas de dados para o ministério." in body
+    assert "Governança de IA" in body
+    assert "Inclui implantação de modelos de IA e governança algorítmica." in body
+    assert "https://painel.govoportunidades.test" in body
+    assert "/api/unsubscribe" not in body
+
+    # Reenvio para o mesmo (user_id, edital_url) é deduplicado sem disparar SMTP/OpenRouter
+    with patch("smtplib.SMTP") as smtp_dup_mock, patch("requests.post") as openrouter_dup_mock:
+        dup_resp = client.post(
+            "/api/internal/notifications/send",
+            headers=INTERNAL_HEADERS,
+            json=payload,
+        )
+
+    assert dup_resp.status_code == 202
+    assert dup_resp.json()["status"] == "already_sent"
+    assert len(fake_db.notifications) == 1
+    smtp_dup_mock.assert_not_called()
+    openrouter_dup_mock.assert_not_called()
+
+    # Mesmo Edital para outro Usuário aprovado deve ser enviado normalmente
+    with (
+        patch("smtplib.SMTP") as smtp_other_mock,
+        patch(
+            "requests.post",
+            return_value=_mock_openrouter_summary_response("Resumo para outro usuário."),
+        ),
+    ):
+        other_resp = client.post(
+            "/api/internal/notifications/send",
+            headers=INTERNAL_HEADERS,
+            json=_notification_payload(
+                user_id=other_user["id"],
+                edital_url=edital_url,
+                approved_interests=[
+                    {
+                        "interest_id": 22,
+                        "title": "Gestão Pública",
+                        "justification": "Alinhado ao programa de modernização ministerial.",
+                    }
+                ],
+            ),
+        )
+
+    assert other_resp.status_code == 202
+    assert other_resp.json()["status"] == "queued"
+    assert len(fake_db.notifications) == 2
+    _, other_recipients, _, other_body = decode_sent_email(smtp_other_mock)
+    assert other_recipients == ["outro@gov.br"]
+    assert "Gestão Pública" in other_body
+
+    # Mesmo Usuário para outro Edital também deve ser enviado normalmente
+    with patch("smtplib.SMTP") as smtp_new_edital_mock, patch("requests.post") as or_unused_mock:
+        new_edital_resp = client.post(
+            "/api/internal/notifications/send",
+            headers=INTERNAL_HEADERS,
+            json=_notification_payload(
+                user_id=user["id"],
+                edital_url="https://oportunidades.sigepe.gov.br/edital/901",
+                summary="Resumo pré-gerado do edital 901.",
+            ),
+        )
+
+    assert new_edital_resp.status_code == 202
+    assert new_edital_resp.json()["status"] == "queued"
+    assert len(fake_db.notifications) == 3
+    or_unused_mock.assert_not_called()
+    _, _, _, new_edital_body = decode_sent_email(smtp_new_edital_mock)
+    assert "Resumo pré-gerado do edital 901." in new_edital_body
 
 
+def test_send_notification_falls_back_to_text_excerpt_when_openrouter_fails_or_unconfigured(
+    client: TestClient,
+    fake_db: FakeUsersDB,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    user = fake_db.add_user(
+        email="fallback@gov.br",
+        password_hash=hash_password("senha-segura-123"),
+        role="user",
+        status="approved",
+    )
 
+    with (
+        patch("smtplib.SMTP") as smtp_mock,
+        patch("requests.post", side_effect=requests.Timeout("OpenRouter timeout")),
+    ):
+        resp = client.post(
+            "/api/internal/notifications/send",
+            headers=INTERNAL_HEADERS,
+            json=_notification_payload(
+                user_id=user["id"],
+                edital_url="https://oportunidades.sigepe.gov.br/edital/fallback-1",
+                summary="",
+                text="Conteúdo inicial do Edital quando o resumo de IA falhar.",
+            ),
+        )
+
+    assert resp.status_code == 202
+    assert resp.json()["status"] == "queued"
+    _, recipients, _, body = decode_sent_email(smtp_mock)
+    assert recipients == ["fallback@gov.br"]
+    assert "Conteúdo inicial do Edital quando o resumo de IA falhar." in body
+    assert "https://oportunidades.sigepe.gov.br/edital/fallback-1" in body
+    assert "https://painel.govoportunidades.test" in body
+
+    # Sem OPENROUTER_API_KEY configurada: não tenta chamar OpenRouter e ainda envia com fallback
+    monkeypatch.setenv("OPENROUTER_API_KEY", "")
+    with patch("smtplib.SMTP") as smtp_no_key_mock, patch("requests.post") as or_mock:
+        resp_no_key = client.post(
+            "/api/internal/notifications/send",
+            headers=INTERNAL_HEADERS,
+            json=_notification_payload(
+                user_id=user["id"],
+                edital_url="https://oportunidades.sigepe.gov.br/edital/fallback-2",
+                summary="",
+                text="Texto de fallback sem chave OpenRouter.",
+            ),
+        )
+
+    assert resp_no_key.status_code == 202
+    assert resp_no_key.json()["status"] == "queued"
+    or_mock.assert_not_called()
+    _, _, _, no_key_body = decode_sent_email(smtp_no_key_mock)
+    assert "Texto de fallback sem chave OpenRouter." in no_key_body
 

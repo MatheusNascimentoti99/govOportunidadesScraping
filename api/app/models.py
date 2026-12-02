@@ -187,46 +187,17 @@ def _ensure_schema(conn) -> None:
         )
         cur.execute(
             """
-            CREATE TABLE IF NOT EXISTS subscribers (
-                id                SERIAL PRIMARY KEY,
-                email             TEXT NOT NULL UNIQUE,
-                keywords          TEXT NOT NULL,
-                unsubscribe_token TEXT NOT NULL UNIQUE,
-                active            BOOLEAN NOT NULL DEFAULT TRUE,
-                created_at        TIMESTAMPTZ NOT NULL DEFAULT NOW()
+            CREATE TABLE IF NOT EXISTS notifications (
+                id         SERIAL PRIMARY KEY,
+                user_id    INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                edital_url TEXT NOT NULL,
+                sent_at    TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                UNIQUE (user_id, edital_url)
             );
             """
         )
-        cur.execute(
-            """
-            CREATE TABLE IF NOT EXISTS notification_log (
-                id               SERIAL PRIMARY KEY,
-                edital_url       TEXT NOT NULL,
-                subscriber_email TEXT NOT NULL,
-                sent_at          TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-                UNIQUE (edital_url, subscriber_email)
-            );
-            """
-        )
+        cur.execute("DROP TABLE IF EXISTS notification_log;")
+        cur.execute("DROP TABLE IF EXISTS subscribers;")
         conn.commit()
 
-
-def get_unsubscribe_token_by_email(email: str) -> str | None:
-    """Busca o token de desinscrição do assinante ativo no banco de dados a partir do e-mail."""
-    if not DATABASE_URL:
-        return None
-    try:
-        conn = psycopg2.connect(DATABASE_URL)
-        try:
-            with conn.cursor() as cur:
-                cur.execute(
-                    "SELECT unsubscribe_token FROM subscribers WHERE email = %s AND active = TRUE LIMIT 1",
-                    (email,),
-                )
-                row = cur.fetchone()
-                return row[0] if row else None
-        finally:
-            conn.close()
-    except Exception:
-        return None
 

@@ -1,45 +1,24 @@
 """
-routes.py – Todos os endpoints FastAPI (públicos + internos) com documentação OpenAPI completa.
+routes.py – Endpoints internos de Notificação consolidada, verificação de X-API-Key e health check.
 """
 from __future__ import annotations
 
-import json
-import logging
 import secrets
-import smtplib
 from datetime import datetime, timezone
-from email.mime.text import MIMEText
 
-import requests
 from fastapi import APIRouter, BackgroundTasks, Depends, Header, HTTPException, status
 
-from .models import get_db, get_unsubscribe_token_by_email
+from .email_service import send_consolidated_notification_email
+from .models import get_db
 from .schemas import (
-    DedupCheckRequest,
-    DedupCheckResponse,
     ErrorResponse,
     HealthResponse,
-    NotificationLogRequest,
-    NotificationLogResponse,
     NotificationSendRequest,
     NotificationSendResponse,
-    SubscribersListResponse,
 )
-from .settings import (
-    APP_BASE_URL,
-    OPENROUTER_API_KEY,
-    OPENROUTER_MAX_TEXT_LENGTH,
-    OPENROUTER_MODEL,
-    SMTP_FROM,
-    SMTP_HOST,
-    SMTP_PASS,
-    SMTP_PORT,
-    SMTP_USER,
-    get_api_secret_key,
-)
+from .settings import get_api_secret_key
 
 router = APIRouter()
-logger = logging.getLogger("uvicorn.error")
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -69,151 +48,8 @@ def verify_api_key(
 
 
 # ─────────────────────────────────────────────────────────────────────────────
-# Helpers & Resumo com IA
-# ─────────────────────────────────────────────────────────────────────────────
-
-def _summarize_with_openrouter(text: str) -> str:
-    """Gera resumo executivo do texto do edital via OpenRouter."""
-    if not OPENROUTER_API_KEY or not text.strip():
-        logger.warning("API Key da OpenRouter não configurada ou texto vazio. Resumo não gerado.")
-        return ""
-
-    truncated_text = text[:OPENROUTER_MAX_TEXT_LENGTH]
-    headers = {
-        "Authorization": f"Bearer {OPENROUTER_API_KEY}",
-        "Content-Type": "application/json",
-        "HTTP-Referer": "https://github.com/MatheusNascimentoti99/govOportunidadesScraping",
-        "X-Title": "GovOportunidades API",
-    }
-    payload = {
-        "model": OPENROUTER_MODEL,
-        "messages": [
-            {
-                "role": "system",
-                "content": (
-                    "Você é um assistente especializado em resumo de textos de oportunidades e editais "
-                    "do governo brasileiro. Resuma o texto do edital de forma "
-                    "clara e objetiva em português, destacando: objeto da "
-                    "oportunidade, órgão responsável, local, prazos/datas principais "
-                    "e requisitos básicos. Máximo 300 palavras. "
-                    "O texto deve ser formatado de forma limpa para leitura em e-mail."
-                ),
-            },
-            {
-                "role": "user",
-                "content": f"Resuma o seguinte edital:\n\n{truncated_text}",
-            },
-        ],
-    }
-    try:
-        resp = requests.post(
-            "https://openrouter.ai/api/v1/chat/completions",
-            headers=headers,
-            data=json.dumps(payload),
-            timeout=45,
-        )
-        resp.raise_for_status()
-        data = resp.json()
-        return data["choices"][0]["message"]["content"].strip()
-    except Exception as e:
-        logger.error("Erro ao gerar resumo via OpenRouter: %s", e)
-        return ""
-
-
-def _send_opportunity_email(
-    email: str,
-    edital_url: str,
-    matched_keywords: list[str],
-    summary: str = "",
-    text: str = "",
-) -> None:
-    """
-    Envia e-mail de notificação de oportunidade com link de unsubscribe individual.
-    Gera resumo via OpenRouter na API caso não tenha sido fornecido previamente.
-    """
-    if not SMTP_USER or not SMTP_PASS:
-        logger.warning("Credenciais SMTP não configuradas. E-mail de oportunidade não enviado para %s", email)
-        return
-
-    token = get_unsubscribe_token_by_email(email)
-    if not token:
-        logger.warning("Token de descadastro não encontrado para o e-mail %s. E-mail não enviado.", email)
-        return
-
-    keywords_str = ", ".join(matched_keywords) if matched_keywords else "geral"
-    unsubscribe_url = f"{APP_BASE_URL}/api/unsubscribe?token={token}"
-
-    final_summary = summary
-    if not final_summary and text:
-        final_summary = _summarize_with_openrouter(text)
-
-    if final_summary:
-        details = final_summary
-    elif text:
-        details = f"Texto inicial:\n{text[:500]}"
-    else:
-        details = "Detalhes disponíveis no link do edital."
-
-    body = (
-        f"Olá!\n\n"
-        f"Encontramos uma nova oportunidade que corresponde às suas palavras-chave: {keywords_str}\n\n"
-        f"{details}\n\n"
-        f"Link da oportunidade:\n{edital_url}\n\n"
-        f"────────────────────────────────────────────\n"
-        f"Para cancelar o recebimento destes alertas, acesse:\n{unsubscribe_url}\n\n"
-        f"Equipe GovOportunidades"
-    )
-
-    msg = MIMEText(body, "plain", "utf-8")
-    msg["Subject"] = f"Nova oportunidade encontrada: {keywords_str}"
-    msg["From"] = SMTP_FROM
-    msg["To"] = email
-
-    try:
-        with smtplib.SMTP(SMTP_HOST, SMTP_PORT, timeout=15) as server:
-            server.ehlo()
-            server.starttls()
-            server.login(SMTP_USER, SMTP_PASS)
-            server.sendmail(SMTP_FROM, [email], msg.as_string())
-    except Exception:
-        pass
-
-
-
-# ─────────────────────────────────────────────────────────────────────────────
 # Endpoints Internos (Scrapy / GitHub Actions)
 # ─────────────────────────────────────────────────────────────────────────────
-
-@router.get(
-    "/api/internal/subscribers",
-    response_model=SubscribersListResponse,
-    dependencies=[Depends(verify_api_key)],
-    tags=["Interno - Scraper"],
-    summary="Listar assinantes ativos",
-    description="Retorna a lista de todos os assinantes ativos cadastrados no banco de dados e seus termos de busca normalizados.",
-    responses={
-        200: {"description": "Lista de assinantes retornada com sucesso.", "model": SubscribersListResponse},
-        403: {"description": "API Key inválida.", "model": ErrorResponse},
-        503: {"description": "Serviço ou banco de dados indisponível.", "model": ErrorResponse},
-    },
-)
-def list_subscribers(conn=Depends(get_db)):
-    """Retorna a lista de todos os assinantes ativos com suas palavras-chave."""
-    with conn.cursor() as cur:
-        cur.execute(
-            "SELECT email, keywords FROM subscribers WHERE active = TRUE ORDER BY id"
-        )
-        rows = cur.fetchall()
-
-    subscribers = [
-        {
-            "email": row[0],
-            "keywords": [kw.strip().lower() for kw in row[1].split(",") if kw.strip()],
-        }
-        for row in rows
-    ]
-    return {"subscribers": subscribers, "total": len(subscribers)}
-
 
 @router.post(
     "/api/internal/notifications/send",
@@ -221,13 +57,17 @@ def list_subscribers(conn=Depends(get_db)):
     status_code=status.HTTP_202_ACCEPTED,
     dependencies=[Depends(verify_api_key)],
     tags=["Interno - Notificações"],
-    summary="Despachar notificação de oportunidade encontrada",
+    summary="Despachar Notificação consolidada de Edital por Usuário",
     description=(
-        "Recebe dados do edital correspondente a um assinante, verifica deduplicação no banco de dados, "
-        "valida se o assinante está ativo e agenda o envio assíncrono do e-mail com resumo e link de descadastro."
+        "Recebe os Interesses aprovados de um Usuário para um Edital, valida que o Usuário "
+        "permanece aprovado (`approved`), garante deduplicação única por `(user_id, edital_url)` "
+        "e agenda o envio assíncrono de um único e-mail consolidado."
     ),
     responses={
-        202: {"description": "Notificação processada (enfileirada, duplicada ou ignorada).", "model": NotificationSendResponse},
+        202: {
+            "description": "Notificação processada (enfileirada, duplicada ou ignorada).",
+            "model": NotificationSendResponse,
+        },
         403: {"description": "API Key inválida.", "model": ErrorResponse},
         422: {"description": "Dados da requisição inválidos."},
         503: {"description": "Serviço ou banco de dados indisponível.", "model": ErrorResponse},
@@ -239,105 +79,58 @@ def send_notification(
     conn=Depends(get_db),
 ):
     """
-    Recebe solicitação de notificação do crawler, verifica dedup
-    e agenda o envio assíncrono do e-mail.
+    Valida que o Usuário permanece aprovado, registra deduplicação única por
+    `(user_id, edital_url)` e agenda o envio consolidado por e-mail.
     """
     with conn.cursor() as cur:
-        # 1. Verifica se já foi notificado
-        cur.execute(
-            "SELECT 1 FROM notification_log WHERE edital_url = %s AND subscriber_email = %s LIMIT 1",
-            (body.edital_url, body.subscriber_email),
-        )
-        if cur.fetchone() is not None:
-            return {"status": "already_sent", "message": "Notificação já enviada anteriormente."}
-
-        # 2. Valida se assinante está ativo
-        cur.execute(
-            "SELECT 1 FROM subscribers WHERE email = %s AND active = TRUE LIMIT 1",
-            (body.subscriber_email,),
-        )
-        if not cur.fetchone():
-            return {"status": "ignored", "message": "Assinante inativo ou inexistente."}
-
-        # 3. Registra no log de notificações
         cur.execute(
             """
-            INSERT INTO notification_log (edital_url, subscriber_email)
-            VALUES (%s, %s)
-            ON CONFLICT (edital_url, subscriber_email) DO NOTHING
+            SELECT id, email, status
+            FROM users
+            WHERE id = %s
+            LIMIT 1
             """,
-            (body.edital_url, body.subscriber_email),
+            (body.user_id,),
         )
-        conn.commit()
+        user_row = cur.fetchone()
+        if not user_row or user_row[2] != "approved":
+            return {
+                "status": "ignored",
+                "message": "Usuário inexistente ou sem acesso aprovado.",
+            }
 
-    # 4. Agenda envio do e-mail em background (busca o token pelo email internamente)
+        recipient_email: str = user_row[1]
+
+        cur.execute(
+            """
+            INSERT INTO notifications (user_id, edital_url)
+            VALUES (%s, %s)
+            ON CONFLICT (user_id, edital_url) DO NOTHING
+            RETURNING id
+            """,
+            (body.user_id, body.edital_url),
+        )
+        inserted = cur.fetchone()
+        conn.commit()
+        if inserted is None:
+            return {
+                "status": "already_sent",
+                "message": "Notificação já enviada anteriormente.",
+            }
+
     background_tasks.add_task(
-        _send_opportunity_email,
-        body.subscriber_email,
-        body.edital_url,
-        body.matched_keywords,
-        body.summary,
-        body.text,
+        send_consolidated_notification_email,
+        email=recipient_email,
+        edital_url=body.edital_url,
+        approved_interests=[item.model_dump() for item in body.approved_interests],
+        summary=body.summary,
+        text=body.text,
     )
 
-    return {"status": "queued", "message": "Notificação enfileirada para envio assíncrono."}
-
-
-@router.post(
-    "/api/internal/notifications/check-dedup",
-    response_model=DedupCheckResponse,
-    dependencies=[Depends(verify_api_key)],
-    tags=["Interno - Notificações"],
-    summary="Verificar deduplicação de notificação",
-    description="Verifica se uma notificação para a URL de um edital já foi registrada para um assinante específico.",
-    responses={
-        200: {"description": "Resultado da checagem retornado com sucesso.", "model": DedupCheckResponse},
-        403: {"description": "API Key inválida.", "model": ErrorResponse},
-        503: {"description": "Serviço ou banco de dados indisponível.", "model": ErrorResponse},
-    },
-)
-def check_dedup(body: DedupCheckRequest, conn=Depends(get_db)):
-    """
-    Verifica se uma notificação já foi enviada para o par (edital_url, subscriber_email).
-    Retorna `{ "already_sent": true/false }`.
-    """
-    with conn.cursor() as cur:
-        cur.execute(
-            "SELECT 1 FROM notification_log WHERE edital_url = %s AND subscriber_email = %s LIMIT 1",
-            (body.edital_url, body.subscriber_email),
-        )
-        already_sent = cur.fetchone() is not None
-
-    return {"already_sent": already_sent}
-
-
-@router.post(
-    "/api/internal/notifications/log",
-    response_model=NotificationLogResponse,
-    status_code=status.HTTP_201_CREATED,
-    dependencies=[Depends(verify_api_key)],
-    tags=["Interno - Notificações"],
-    summary="Registrar log de notificação enviada",
-    description="Registra manualmente no banco de dados que uma notificação foi enviada para o par (edital_url, subscriber_email).",
-    responses={
-        201: {"description": "Notificação registrada com sucesso.", "model": NotificationLogResponse},
-        403: {"description": "API Key inválida.", "model": ErrorResponse},
-        503: {"description": "Serviço ou banco de dados indisponível.", "model": ErrorResponse},
-    },
-)
-def log_notification(body: NotificationLogRequest, conn=Depends(get_db)):
-    """Registra que uma notificação foi enviada com sucesso."""
-    with conn.cursor() as cur:
-        cur.execute(
-            """
-            INSERT INTO notification_log (edital_url, subscriber_email)
-            VALUES (%s, %s)
-            ON CONFLICT (edital_url, subscriber_email) DO NOTHING
-            """,
-            (body.edital_url, body.subscriber_email),
-        )
-        conn.commit()
-    return {"message": "Notificação registrada com sucesso."}
+    return {
+        "status": "queued",
+        "message": "Notificação enfileirada para envio assíncrono.",
+    }
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -356,4 +149,3 @@ def log_notification(body: NotificationLogRequest, conn=Depends(get_db)):
 )
 def health():
     return {"status": "ok", "timestamp": datetime.now(timezone.utc).isoformat()}
-
