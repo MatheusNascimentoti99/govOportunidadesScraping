@@ -3,12 +3,73 @@ models.py – Camada de banco de dados: conexão, schema e dependency get_db.
 """
 from __future__ import annotations
 
+import re
 from typing import Generator
 
 import psycopg2
 from fastapi import HTTPException, status
 
 from .settings import DATABASE_URL
+
+_CANONICAL_USER_STATUSES = frozenset({"pending", "approved", "rejected"})
+_CANONICAL_USER_STATUS_CONSTRAINT = "users_status_check"
+
+
+def _quote_pg_ident(identifier: str) -> str:
+    """Escapa um identificador PostgreSQL com aspas duplas."""
+    return '"' + identifier.replace('"', '""') + '"'
+
+
+def _migrate_users_status_constraint(cur) -> None:
+    """Migra idempotentemente status legados ('active'/'disabled') e a constraint CHECK de users."""
+    cur.execute(
+        """
+        SELECT conname, pg_get_constraintdef(oid)
+        FROM pg_constraint
+        WHERE conrelid = 'users'::regclass
+          AND contype = 'c';
+        """
+    )
+    constraints = cur.fetchall()
+
+    status_constraints: list[tuple[str, set[str]]] = []
+    for conname, condef in constraints:
+        if conname == _CANONICAL_USER_STATUS_CONSTRAINT or re.search(
+            r"\bstatus\b", condef or "", flags=re.IGNORECASE
+        ):
+            values = set(re.findall(r"'([^']+)'", condef or ""))
+            status_constraints.append((conname, values))
+
+    already_migrated = (
+        len(status_constraints) == 1
+        and status_constraints[0][0] == _CANONICAL_USER_STATUS_CONSTRAINT
+        and status_constraints[0][1] == _CANONICAL_USER_STATUSES
+    )
+    if already_migrated:
+        return
+
+    for conname, _ in status_constraints:
+        cur.execute(
+            f"ALTER TABLE users DROP CONSTRAINT IF EXISTS {_quote_pg_ident(conname)};"
+        )
+
+    cur.execute(
+        """
+        UPDATE users
+        SET status = CASE status
+            WHEN 'active' THEN 'approved'
+            WHEN 'disabled' THEN 'rejected'
+        END
+        WHERE status IN ('active', 'disabled');
+        """
+    )
+    cur.execute(
+        """
+        ALTER TABLE users
+        ADD CONSTRAINT users_status_check
+        CHECK (status IN ('pending', 'approved', 'rejected'));
+        """
+    )
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -60,29 +121,7 @@ def _ensure_schema(conn) -> None:
             ADD COLUMN IF NOT EXISTS token_version INTEGER NOT NULL DEFAULT 0;
             """
         )
-        cur.execute(
-            """
-            ALTER TABLE users
-            DROP CONSTRAINT IF EXISTS users_status_check;
-            """
-        )
-        cur.execute(
-            """
-            UPDATE users
-            SET status = CASE status
-                WHEN 'active' THEN 'approved'
-                WHEN 'disabled' THEN 'rejected'
-            END
-            WHERE status IN ('active', 'disabled');
-            """
-        )
-        cur.execute(
-            """
-            ALTER TABLE users
-            ADD CONSTRAINT users_status_check
-            CHECK (status IN ('pending', 'approved', 'rejected'));
-            """
-        )
+        _migrate_users_status_constraint(cur)
         cur.execute(
             """
             CREATE TABLE IF NOT EXISTS password_reset_tokens (

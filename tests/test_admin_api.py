@@ -6,38 +6,13 @@ por `FakeUsersDB` e `smtplib.SMTP` mockado na fronteira externa de e-mail.
 """
 from __future__ import annotations
 
-from email import message_from_string
-from email.header import decode_header
-import re
-from unittest.mock import MagicMock, patch
+from unittest.mock import patch
 
 import pytest
 from fastapi.testclient import TestClient
 
 from api.app.auth import hash_password
-from tests.conftest import FakeUsersDB
-
-
-def _decode_mime_header(raw_value: str) -> str:
-    parts = decode_header(raw_value)
-    decoded = []
-    for chunk, charset in parts:
-        if isinstance(chunk, bytes):
-            decoded.append(chunk.decode(charset or "utf-8"))
-        else:
-            decoded.append(chunk)
-    return "".join(decoded)
-
-
-def _decode_sent_email(smtp_mock: MagicMock) -> tuple[str, list[str], str, str]:
-    server = smtp_mock.return_value.__enter__.return_value
-    assert server.sendmail.call_count == 1
-    sender, recipients, raw_message = server.sendmail.call_args.args
-    msg = message_from_string(raw_message)
-    subject = _decode_mime_header(msg["Subject"])
-    payload = msg.get_payload(decode=True)
-    body = payload.decode("utf-8") if isinstance(payload, bytes) else str(payload)
-    return sender, recipients, subject, body
+from tests.conftest import FakeUsersDB, decode_sent_email, issue_reset_token_via_api
 
 
 def _login_as(
@@ -60,19 +35,6 @@ def _login_as(
     resp = client.post("/api/auth/login", json={"email": email, "password": password})
     assert resp.status_code == 200
     return user
-
-
-def _issue_reset_token(client: TestClient, email: str) -> str:
-    with patch("smtplib.SMTP") as smtp_mock:
-        resp = client.post("/api/auth/forgot-password", json={"email": email})
-    assert resp.status_code == 200
-    _, _, _, body = _decode_sent_email(smtp_mock)
-    match = re.search(
-        r"https://painel\.govoportunidades\.test/redefinir-senha\?token=([A-Za-z0-9_\-]+)",
-        body,
-    )
-    assert match is not None
-    return match.group(1)
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -152,7 +114,7 @@ def test_admin_approves_pending_or_rejected_user_sends_email_and_enables_login(
     assert body["status"] == "approved"
     assert target["updated_at"] >= previous_updated_at
 
-    sender, recipients, subject, email_body = _decode_sent_email(smtp_mock)
+    sender, recipients, subject, email_body = decode_sent_email(smtp_mock)
     assert sender == "noreply@govoportunidades.test"
     assert recipients == [target["email"]]
     assert "aprovad" in subject.lower()
@@ -256,7 +218,7 @@ def test_admin_rejects_pending_or_approved_user_sends_email_and_blocks_login(
     assert body["status"] == "rejected"
     assert target["updated_at"] >= previous_updated_at
 
-    sender, recipients, subject, email_body = _decode_sent_email(smtp_mock)
+    sender, recipients, subject, email_body = decode_sent_email(smtp_mock)
     assert sender == "noreply@govoportunidades.test"
     assert recipients == [target["email"]]
     assert "govoportunidades" in subject.lower()
@@ -403,7 +365,7 @@ def test_reject_invalidates_pending_password_reset_tokens_permanently_even_after
     )
 
     # Usuário solicita link de recuperação de senha enquanto aprovado
-    raw_token = _issue_reset_token(client, target["email"])
+    raw_token = issue_reset_token_via_api(client, target["email"])
     assert (
         client.post("/api/auth/reset-password/validate", json={"token": raw_token}).status_code
         == 200

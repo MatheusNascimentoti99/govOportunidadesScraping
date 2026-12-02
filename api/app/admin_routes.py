@@ -9,7 +9,7 @@ from typing import Any
 from fastapi import APIRouter, Depends, HTTPException, status
 
 from .auth import AuthenticatedUser, require_admin
-from .email_service import send_registration_decision_email
+from .email_service import send_user_status_email
 from .models import get_db
 from .schemas import AdminUserItem, AdminUsersListResponse, ErrorResponse, UserStatus
 
@@ -36,29 +36,25 @@ def _transition_user_status(
     conflict_detail: str,
     revoke_access: bool = False,
 ) -> dict[str, Any]:
+    token_version_increment = 1 if revoke_access else 0
     with conn.cursor() as cur:
-        if revoke_access:
-            cur.execute(
-                """
-                UPDATE users
-                SET status = %s,
-                    token_version = token_version + 1,
-                    updated_at = NOW()
-                WHERE id = %s AND status IN (%s, %s)
-                RETURNING id, email, role, status, created_at, updated_at
-                """,
-                (new_status, user_id, allowed_statuses[0], allowed_statuses[1]),
-            )
-        else:
-            cur.execute(
-                """
-                UPDATE users
-                SET status = %s, updated_at = NOW()
-                WHERE id = %s AND status IN (%s, %s)
-                RETURNING id, email, role, status, created_at, updated_at
-                """,
-                (new_status, user_id, allowed_statuses[0], allowed_statuses[1]),
-            )
+        cur.execute(
+            """
+            UPDATE users
+            SET status = %s,
+                token_version = token_version + %s,
+                updated_at = NOW()
+            WHERE id = %s AND status IN (%s, %s)
+            RETURNING id, email, role, status, created_at, updated_at
+            """,
+            (
+                new_status,
+                token_version_increment,
+                user_id,
+                allowed_statuses[0],
+                allowed_statuses[1],
+            ),
+        )
         updated = cur.fetchone()
         if updated:
             if revoke_access:
@@ -154,7 +150,7 @@ def approve_user(
         new_status="approved",
         conflict_detail="Este Usuário já está aprovado.",
     )
-    send_registration_decision_email(user["email"], "approved")
+    send_user_status_email(user["email"], "approved")
     return user
 
 
@@ -196,5 +192,5 @@ def reject_user(
         conflict_detail="Este Usuário já está recusado.",
         revoke_access=True,
     )
-    send_registration_decision_email(user["email"], "rejected")
+    send_user_status_email(user["email"], "rejected")
     return user

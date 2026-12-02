@@ -13,7 +13,7 @@ from .settings import get_frontend_url, get_smtp_config
 
 logger = logging.getLogger("uvicorn.error")
 
-RegistrationDecision = Literal["approved", "rejected"]
+UserStatusDecision = Literal["approved", "rejected"]
 
 
 class EmailDeliveryError(RuntimeError):
@@ -34,8 +34,8 @@ def _send_plain_text_email(smtp, recipient: str, subject: str, body: str) -> Non
         server.sendmail(smtp.sender, [recipient], msg.as_string())
 
 
-def send_registration_decision_email(email: str, decision: RegistrationDecision) -> None:
-    """Envia e-mail SMTP best-effort comunicando aprovação ou recusa do acesso de um Usuário."""
+def send_user_status_email(email: str, decision: UserStatusDecision) -> None:
+    """Envia e-mail SMTP best-effort comunicando aprovação ou recusa do Status do Usuário."""
     smtp = get_smtp_config()
     if not smtp.is_configured:
         logger.warning(

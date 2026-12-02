@@ -4,10 +4,44 @@ Fixtures e banco em memória compartilhados para testes HTTP da API.
 from __future__ import annotations
 
 from datetime import datetime, timezone
+from email import message_from_string
+from email.header import decode_header
+import re
 from typing import Any
+from unittest.mock import MagicMock, patch
 
 import pytest
 from fastapi.testclient import TestClient
+
+
+def decode_sent_email(smtp_mock: MagicMock) -> tuple[str, list[str], str, str]:
+    """Decodifica remetente, destinatários, assunto e corpo UTF-8 do e-mail enviado via SMTP."""
+    server = smtp_mock.return_value.__enter__.return_value
+    assert server.sendmail.call_count == 1
+    sender, recipients, raw_message = server.sendmail.call_args.args
+    msg = message_from_string(raw_message)
+    parts = decode_header(msg["Subject"])
+    subject = "".join(
+        chunk.decode(charset or "utf-8") if isinstance(chunk, bytes) else chunk
+        for chunk, charset in parts
+    )
+    payload = msg.get_payload(decode=True)
+    body = payload.decode("utf-8") if isinstance(payload, bytes) else str(payload)
+    return sender, recipients, subject, body
+
+
+def issue_reset_token_via_api(client: TestClient, email: str) -> str:
+    """Solicita recuperação de senha pela fronteira HTTP e extrai o token do e-mail enviado."""
+    with patch("smtplib.SMTP") as smtp_mock:
+        resp = client.post("/api/auth/forgot-password", json={"email": email})
+    assert resp.status_code == 200
+    _, _, _, body = decode_sent_email(smtp_mock)
+    match = re.search(
+        r"https://painel\.govoportunidades\.test/redefinir-senha\?token=([A-Za-z0-9_\-]+)",
+        body,
+    )
+    assert match is not None
+    return match.group(1)
 
 
 class FakeUsersCursor:
@@ -115,33 +149,13 @@ class FakeUsersCursor:
             return
 
         if sql_upper.startswith(
-            "UPDATE USERS SET STATUS = %S, UPDATED_AT = NOW() WHERE ID = %S AND STATUS IN (%S, %S) RETURNING ID, EMAIL, ROLE, STATUS, CREATED_AT, UPDATED_AT"
+            "UPDATE USERS SET STATUS = %S, TOKEN_VERSION = TOKEN_VERSION + %S, UPDATED_AT = NOW() WHERE ID = %S AND STATUS IN (%S, %S) RETURNING ID, EMAIL, ROLE, STATUS, CREATED_AT, UPDATED_AT"
         ):
-            new_status, user_id, allowed_a, allowed_b = params
+            new_status, token_version_increment, user_id, allowed_a, allowed_b = params
             user = self._store.by_id.get(user_id)
             if user and user["status"] in (allowed_a, allowed_b):
                 user["status"] = new_status
-                user["updated_at"] = datetime.now(timezone.utc)
-                self._result = [
-                    (
-                        user["id"],
-                        user["email"],
-                        user["role"],
-                        user["status"],
-                        user["created_at"],
-                        user["updated_at"],
-                    )
-                ]
-            return
-
-        if sql_upper.startswith(
-            "UPDATE USERS SET STATUS = %S, TOKEN_VERSION = TOKEN_VERSION + 1, UPDATED_AT = NOW() WHERE ID = %S AND STATUS IN (%S, %S) RETURNING ID, EMAIL, ROLE, STATUS, CREATED_AT, UPDATED_AT"
-        ):
-            new_status, user_id, allowed_a, allowed_b = params
-            user = self._store.by_id.get(user_id)
-            if user and user["status"] in (allowed_a, allowed_b):
-                user["status"] = new_status
-                user["token_version"] += 1
+                user["token_version"] += token_version_increment
                 user["updated_at"] = datetime.now(timezone.utc)
                 self._result = [
                     (

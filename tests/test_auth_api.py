@@ -8,18 +8,16 @@ from __future__ import annotations
 
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
-from email import message_from_string
-from email.header import decode_header
 import hashlib
 import re
-from unittest.mock import MagicMock, patch
+from unittest.mock import patch
 
 import jwt
 import pytest
 from fastapi.testclient import TestClient
 
 from api.app.auth import hash_password
-from tests.conftest import FakeUsersDB
+from tests.conftest import FakeUsersDB, decode_sent_email, issue_reset_token_via_api
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -362,21 +360,6 @@ def test_startup_admin_bootstrap_is_idempotent(
 # Slice 5: Solicitação de recuperação de senha (POST /api/auth/forgot-password)
 # ─────────────────────────────────────────────────────────────────────────────
 
-def _decode_reset_email(smtp_mock: MagicMock) -> tuple[str, list[str], str, str]:
-    server = smtp_mock.return_value.__enter__.return_value
-    assert server.sendmail.call_count == 1
-    sender, recipients, raw_message = server.sendmail.call_args.args
-    msg = message_from_string(raw_message)
-    parts = decode_header(msg["Subject"])
-    subject = "".join(
-        chunk.decode(charset or "utf-8") if isinstance(chunk, bytes) else chunk
-        for chunk, charset in parts
-    )
-    payload = msg.get_payload(decode=True)
-    body = payload.decode("utf-8") if isinstance(payload, bytes) else str(payload)
-    return sender, recipients, subject, body
-
-
 @pytest.mark.parametrize(
     ("role", "user_status"),
     [
@@ -405,7 +388,7 @@ def test_forgot_password_sends_reset_link_and_stores_sha256_hash_for_eligible_us
     assert resp.status_code == 200
     assert "se este e-mail estiver cadastrado" in resp.json()["message"].lower()
 
-    sender, recipients, subject, body = _decode_reset_email(smtp_mock)
+    sender, recipients, subject, body = decode_sent_email(smtp_mock)
     assert sender == "noreply@govoportunidades.test"
     assert recipients == [email]
     assert "senha" in subject.lower()
@@ -559,19 +542,6 @@ def test_forgot_password_rejects_invalid_email_format(client: TestClient):
 # Slice 6: Validação prévia do token de redefinição (POST /api/auth/reset-password/validate)
 # ─────────────────────────────────────────────────────────────────────────────
 
-def _issue_reset_token_via_api(client: TestClient, email: str) -> str:
-    with patch("smtplib.SMTP") as smtp_mock:
-        resp = client.post("/api/auth/forgot-password", json={"email": email})
-    assert resp.status_code == 200
-    _, _, _, body = _decode_reset_email(smtp_mock)
-    match = re.search(
-        r"https://painel\.govoportunidades\.test/redefinir-senha\?token=([A-Za-z0-9_\-]+)",
-        body,
-    )
-    assert match is not None
-    return match.group(1)
-
-
 @pytest.mark.parametrize("user_status", ["approved", "pending"])
 def test_validate_reset_token_accepts_valid_token_for_eligible_users(
     client: TestClient,
@@ -585,7 +555,7 @@ def test_validate_reset_token_accepts_valid_token_for_eligible_users(
         role="user",
         status=user_status,
     )
-    raw_token = _issue_reset_token_via_api(client, email)
+    raw_token = issue_reset_token_via_api(client, email)
 
     resp = client.post("/api/auth/reset-password/validate", json={"token": raw_token})
 
@@ -658,7 +628,7 @@ def test_validate_reset_token_rejects_user_rejected_after_issuance(
         role="user",
         status="approved",
     )
-    raw_token = _issue_reset_token_via_api(client, email)
+    raw_token = issue_reset_token_via_api(client, email)
     fake_db.by_email[email]["status"] = "rejected"
 
     resp = client.post("/api/auth/reset-password/validate", json={"token": raw_token})
@@ -682,7 +652,7 @@ def test_reset_password_updates_password_consumes_token_and_does_not_auto_login(
         role="user",
         status="approved",
     )
-    raw_token = _issue_reset_token_via_api(client, email)
+    raw_token = issue_reset_token_via_api(client, email)
 
     with patch("smtplib.SMTP"):
         resp = client.post(
@@ -736,7 +706,7 @@ def test_reset_password_preserves_pending_status(client: TestClient, fake_db: Fa
         role="user",
         status="pending",
     )
-    raw_token = _issue_reset_token_via_api(client, email)
+    raw_token = issue_reset_token_via_api(client, email)
 
     with patch("smtplib.SMTP"):
         resp = client.post(
@@ -798,7 +768,7 @@ def test_reset_password_accepts_utf8_byte_boundaries_8_and_72(
         role="user",
         status="approved",
     )
-    raw_token = _issue_reset_token_via_api(client, email)
+    raw_token = issue_reset_token_via_api(client, email)
 
     with patch("smtplib.SMTP"):
         resp = client.post(
@@ -830,7 +800,7 @@ def test_reset_password_rejects_rejected_user_and_keeps_password_unchanged(
         role="user",
         status="approved",
     )
-    raw_token = _issue_reset_token_via_api(client, email)
+    raw_token = issue_reset_token_via_api(client, email)
     fake_db.by_email[email]["status"] = "rejected"
 
     resp = client.post(
@@ -920,7 +890,7 @@ def test_reset_password_invalidates_prior_and_legacy_jwts_and_allows_new_login(
     client.cookies.set("access_token", legacy_jwt)
     assert client.get("/api/auth/me").status_code == 200
 
-    raw_token = _issue_reset_token_via_api(client, email)
+    raw_token = issue_reset_token_via_api(client, email)
     with patch("smtplib.SMTP"):
         reset_resp = client.post(
             "/api/auth/reset-password",
@@ -1004,7 +974,7 @@ def test_reset_password_sends_confirmation_email_on_success(
         role="user",
         status="approved",
     )
-    raw_token = _issue_reset_token_via_api(client, email)
+    raw_token = issue_reset_token_via_api(client, email)
 
     with patch("smtplib.SMTP") as smtp_mock:
         resp = client.post(
@@ -1017,7 +987,7 @@ def test_reset_password_sends_confirmation_email_on_success(
         )
 
     assert resp.status_code == 200
-    sender, recipients, subject, body = _decode_reset_email(smtp_mock)
+    sender, recipients, subject, body = decode_sent_email(smtp_mock)
     assert sender == "noreply@govoportunidades.test"
     assert recipients == [email]
     assert "senha" in subject.lower()
@@ -1035,7 +1005,7 @@ def test_reset_password_succeeds_best_effort_when_confirmation_email_fails(
         role="user",
         status="approved",
     )
-    raw_token = _issue_reset_token_via_api(client, email)
+    raw_token = issue_reset_token_via_api(client, email)
 
     with patch("smtplib.SMTP", side_effect=OSError("SMTP down")):
         resp = client.post(
@@ -1072,7 +1042,7 @@ def test_reset_password_succeeds_best_effort_when_smtp_unconfigured(
         role="user",
         status="approved",
     )
-    raw_token = _issue_reset_token_via_api(client, email)
+    raw_token = issue_reset_token_via_api(client, email)
 
     monkeypatch.setenv("SCRAPY_MAIL_USER", "")
     monkeypatch.setenv("SCRAPY_MAIL_PASS", "")
