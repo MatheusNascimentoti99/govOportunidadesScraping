@@ -1,0 +1,185 @@
+"""
+Fixtures e banco em memória compartilhados para testes HTTP da API.
+"""
+from __future__ import annotations
+
+from datetime import datetime, timezone
+from typing import Any
+
+import pytest
+from fastapi.testclient import TestClient
+
+
+class FakeUsersCursor:
+    """Cursor em memória que executa as operações SQL da tabela `users`."""
+
+    def __init__(self, store: "FakeUsersDB") -> None:
+        self._store = store
+        self._result: list[tuple[Any, ...]] = []
+
+    def __enter__(self) -> "FakeUsersCursor":
+        return self
+
+    def __exit__(self, exc_type, exc, tb) -> bool:
+        return False
+
+    def execute(self, query: str, params: tuple[Any, ...] = ()) -> None:
+        sql = " ".join(query.strip().split())
+        sql_upper = sql.upper()
+        self._result = []
+
+        if sql_upper.startswith("CREATE TABLE"):
+            return
+
+        if sql_upper.startswith("INSERT INTO USERS"):
+            email, password_hash, role, user_status = params
+            if email in self._store.by_email:
+                if "ON CONFLICT" in sql_upper:
+                    self._result = []
+                    return
+                raise ValueError(f"Duplicate email: {email}")
+            user = self._store.add_user(
+                email=email,
+                password_hash=password_hash,
+                role=role,
+                status=user_status,
+            )
+            if "RETURNING" in sql_upper:
+                self._result = [(user["id"], user["email"], user["role"], user["status"])]
+            return
+
+        if sql_upper.startswith("SELECT ROLE, STATUS FROM USERS WHERE EMAIL = %S"):
+            email = params[0]
+            user = self._store.by_email.get(email)
+            if user:
+                self._result = [(user["role"], user["status"])]
+            return
+
+        if sql_upper.startswith("SELECT ID, EMAIL, PASSWORD_HASH, ROLE, STATUS FROM USERS WHERE EMAIL = %S"):
+            email = params[0]
+            user = self._store.by_email.get(email)
+            if user:
+                self._result = [
+                    (user["id"], user["email"], user["password_hash"], user["role"], user["status"])
+                ]
+            return
+
+        if sql_upper.startswith("SELECT ID, EMAIL, ROLE, STATUS FROM USERS WHERE ID = %S"):
+            user_id = params[0]
+            user = self._store.by_id.get(user_id)
+            if user:
+                self._result = [(user["id"], user["email"], user["role"], user["status"])]
+            return
+
+        if sql_upper.startswith("SELECT ID, EMAIL, ROLE, STATUS, CREATED_AT, UPDATED_AT FROM USERS ORDER BY ID"):
+            users = sorted(self._store.by_id.values(), key=lambda u: u["id"])
+            self._result = [
+                (u["id"], u["email"], u["role"], u["status"], u["created_at"], u["updated_at"])
+                for u in users
+            ]
+            return
+
+        if sql_upper.startswith(
+            "UPDATE USERS SET STATUS = %S, UPDATED_AT = NOW() WHERE ID = %S AND STATUS = %S RETURNING ID, EMAIL, ROLE, STATUS, CREATED_AT, UPDATED_AT"
+        ):
+            new_status, user_id, expected_status = params
+            user = self._store.by_id.get(user_id)
+            if user and user["status"] == expected_status:
+                user["status"] = new_status
+                user["updated_at"] = datetime.now(timezone.utc)
+                self._result = [
+                    (
+                        user["id"],
+                        user["email"],
+                        user["role"],
+                        user["status"],
+                        user["created_at"],
+                        user["updated_at"],
+                    )
+                ]
+            return
+
+        raise NotImplementedError(f"Query não suportada pelo FakeUsersCursor: {sql}")
+
+    def fetchone(self) -> tuple[Any, ...] | None:
+        return self._result[0] if self._result else None
+
+    def fetchall(self) -> list[tuple[Any, ...]]:
+        return list(self._result)
+
+
+class FakeUsersDB:
+    """Banco em memória para a tabela `users`, expondo a interface de conexão psycopg2."""
+
+    def __init__(self) -> None:
+        self._next_id = 1
+        self.by_id: dict[int, dict[str, Any]] = {}
+        self.by_email: dict[str, dict[str, Any]] = {}
+
+    def add_user(
+        self,
+        email: str,
+        password_hash: str,
+        role: str = "user",
+        status: str = "pending",
+    ) -> dict[str, Any]:
+        now = datetime.now(timezone.utc)
+        user = {
+            "id": self._next_id,
+            "email": email,
+            "password_hash": password_hash,
+            "role": role,
+            "status": status,
+            "created_at": now,
+            "updated_at": now,
+        }
+        self._next_id += 1
+        self.by_id[user["id"]] = user
+        self.by_email[email] = user
+        return user
+
+    def cursor(self) -> FakeUsersCursor:
+        return FakeUsersCursor(self)
+
+    def commit(self) -> None:
+        return None
+
+    def rollback(self) -> None:
+        return None
+
+    def close(self) -> None:
+        return None
+
+
+@pytest.fixture
+def auth_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("DATABASE_URL", "postgresql://fake:fake@localhost/fakedb")
+    monkeypatch.setenv("JWT_SECRET_KEY", "test-jwt-secret-key-at-least-32-bytes")
+    monkeypatch.setenv("ADMIN_EMAIL", "")
+    monkeypatch.setenv("ADMIN_PASSWORD", "")
+    monkeypatch.setenv("COOKIE_SECURE", "false")
+    monkeypatch.setenv("FRONTEND_URL", "https://painel.govoportunidades.test")
+    monkeypatch.setenv("SCRAPY_MAIL_HOST", "smtp.test.local")
+    monkeypatch.setenv("SCRAPY_MAIL_PORT", "587")
+    monkeypatch.setenv("SCRAPY_MAIL_USER", "noreply@govoportunidades.test")
+    monkeypatch.setenv("SCRAPY_MAIL_PASS", "smtp-secret-pass")
+    monkeypatch.setenv("SCRAPY_MAIL_FROM", "noreply@govoportunidades.test")
+
+
+@pytest.fixture
+def fake_db() -> FakeUsersDB:
+    return FakeUsersDB()
+
+
+@pytest.fixture
+def client(auth_env: None, fake_db: FakeUsersDB):
+    from api.app.app import app
+    from api.app.models import get_db
+
+    def override_get_db():
+        yield fake_db
+
+    app.dependency_overrides[get_db] = override_get_db
+    with TestClient(app) as c:
+        yield c
+    app.dependency_overrides.clear()

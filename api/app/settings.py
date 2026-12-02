@@ -16,6 +16,10 @@ AUTH_COOKIE_NAME: str = "access_token"
 JWT_ALGORITHM: str = "HS256"
 
 
+def get_api_secret_key() -> str:
+    return os.getenv("API_SECRET_KEY", "")
+
+
 def get_jwt_secret_key() -> str:
     return os.getenv("JWT_SECRET_KEY", "").strip()
 
@@ -50,6 +54,26 @@ SMTP_PORT: int = int(os.getenv("SCRAPY_MAIL_PORT", "587"))
 SMTP_USER: str = os.getenv("SCRAPY_MAIL_USER", "")
 SMTP_PASS: str = os.getenv("SCRAPY_MAIL_PASS", "")
 SMTP_FROM: str = os.getenv("SCRAPY_MAIL_FROM", os.getenv("SCRAPY_MAIL_USER", ""))
+
+
+def get_smtp_host() -> str:
+    return os.getenv("SCRAPY_MAIL_HOST", "smtp.gmail.com").strip()
+
+
+def get_smtp_port() -> int:
+    return int(os.getenv("SCRAPY_MAIL_PORT", "587"))
+
+
+def get_smtp_user() -> str:
+    return os.getenv("SCRAPY_MAIL_USER", "").strip()
+
+
+def get_smtp_pass() -> str:
+    return os.getenv("SCRAPY_MAIL_PASS", "")
+
+
+def get_smtp_from() -> str:
+    return os.getenv("SCRAPY_MAIL_FROM", os.getenv("SCRAPY_MAIL_USER", "")).strip()
 
 # ── App ────────────────────────────────────────────────────────────
 APP_BASE_URL: str = os.getenv("API_BASE_URL", "http://localhost:8000")

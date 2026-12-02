@@ -26,7 +26,6 @@ from .schemas import (
     SubscribersListResponse,
 )
 from .settings import (
-    API_SECRET_KEY,
     APP_BASE_URL,
     OPENROUTER_API_KEY,
     OPENROUTER_MAX_TEXT_LENGTH,
@@ -36,6 +35,7 @@ from .settings import (
     SMTP_PASS,
     SMTP_PORT,
     SMTP_USER,
+    get_api_secret_key,
 )
 
 router = APIRouter()
@@ -55,12 +55,13 @@ def verify_api_key(
     ),
 ) -> None:
     """Valida o cabeçalho X-API-Key com a variável API_SECRET_KEY em tempo constante."""
-    if not API_SECRET_KEY:
+    expected_key = get_api_secret_key()
+    if not expected_key:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail="API_SECRET_KEY não configurada no servidor.",
         )
-    if not secrets.compare_digest(x_api_key, API_SECRET_KEY):
+    if not secrets.compare_digest(x_api_key, expected_key):
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="API Key inválida.",

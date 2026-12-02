@@ -5,6 +5,7 @@ import sys
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
+from .admin_routes import admin_router
 from .auth import bootstrap_initial_admin
 from .auth_routes import auth_router
 from .models import get_db
@@ -40,6 +41,10 @@ tags_metadata = [
     {
         "name": "Autenticação",
         "description": "Cadastro de Usuários, login com sessão em cookie HttpOnly, consulta de sessão e logout.",
+    },
+    {
+        "name": "Administração",
+        "description": "Gestão de Usuários por Admin: listagem, aprovação, recusa e desativação.",
     },
     {
         "name": "Interno - Scraper",
@@ -85,5 +90,6 @@ app.add_middleware(
 )
 
 app.include_router(auth_router)
+app.include_router(admin_router)
 app.include_router(router)
 

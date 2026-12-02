@@ -42,7 +42,7 @@ async function parseErrorMessage(response: Response, fallback: string): Promise<
   return fallback;
 }
 
-async function apiRequest(
+export async function apiRequest(
   path: string,
   init: RequestInit,
   fallbackError: string,

@@ -1,3 +1,4 @@
+import Link from "next/link";
 import type { AuthenticatedUser } from "@/lib/auth-api";
 import { TopBar } from "./TopBar";
 
@@ -64,6 +65,11 @@ export function DashboardShell({
                 Acesso administrativo habilitado para aprovação, recusa e desativação de
                 Usuários.
               </p>
+              <div className="panel-actions">
+                <Link href="/admin" className="btn btn-primary">
+                  Abrir painel do Admin
+                </Link>
+              </div>
             </section>
           )}
         </div>

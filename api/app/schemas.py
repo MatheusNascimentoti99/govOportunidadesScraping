@@ -1,6 +1,7 @@
 """
 schemas.py – Schemas Pydantic para request/response da API com documentação OpenAPI.
 """
+from datetime import datetime
 from typing import List, Literal
 from pydantic import BaseModel, ConfigDict, EmailStr, Field, field_validator
 
@@ -74,6 +75,35 @@ class LogoutResponse(BaseModel):
         ...,
         description="Mensagem confirmando o encerramento da sessão.",
         examples=["Sessão encerrada com sucesso."],
+    )
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Administração de Usuários
+# ─────────────────────────────────────────────────────────────────────────────
+
+class AdminUserItem(UserResponse):
+    """Representação detalhada de um Usuário no painel do Admin."""
+    created_at: datetime = Field(
+        ...,
+        description="Data e hora de criação do cadastro em ISO 8601 UTC.",
+    )
+    updated_at: datetime = Field(
+        ...,
+        description="Data e hora da última atualização do cadastro em ISO 8601 UTC.",
+    )
+
+
+class AdminUsersListResponse(BaseModel):
+    """Lista completa de Usuários cadastrados para gestão pelo Admin."""
+    users: List[AdminUserItem] = Field(
+        ...,
+        description="Usuários cadastrados em todos os status.",
+    )
+    total: int = Field(
+        ...,
+        description="Total de Usuários cadastrados.",
+        examples=[1],
     )
 
 

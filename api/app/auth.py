@@ -186,6 +186,16 @@ def get_current_user(request: Request, conn=Depends(get_db)) -> AuthenticatedUse
     return user
 
 
+def require_admin(current_user: AuthenticatedUser = Depends(get_current_user)) -> AuthenticatedUser:
+    """Exige que o Usuário autenticado possua perfil Admin."""
+    if current_user.role != "admin":
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Acesso restrito a Admin.",
+        )
+    return current_user
+
+
 def bootstrap_initial_admin(conn) -> bool:
     """Provisiona o Admin inicial a partir de ADMIN_EMAIL e ADMIN_PASSWORD de forma idempotente."""
     admin_email = normalize_email(get_admin_email())
