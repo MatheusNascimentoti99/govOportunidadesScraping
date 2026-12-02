@@ -82,6 +82,7 @@ A documentação interativa completa com possibilidade de testes diretos pode se
 │   │   ├── email_service.py              # Envio de e-mails transacionais e notificações consolidadas
 │   │   ├── interest_routes.py            # CRUD e pausa/reativação de Interesses
 │   │   ├── internal_relevance_routes.py  # Rotas internas de Interesses ativos e avaliações
+│   │   ├── llm_client.py                 # Fábrica compartilhada de cliente OpenAI-compatível
 │   │   ├── models.py                     # Camada de banco de dados PostgreSQL
 │   │   ├── routes.py                     # Rota interna de notificação consolidada e health check
 │   │   ├── schemas.py                    # Schemas Pydantic com validação de dados
@@ -179,6 +180,7 @@ python -m pytest
 | `FRONTEND_URL` | URL pública do painel web (CORS e links em e-mails) | `https://seu-painel.vercel.app` |
 | `API_BASE_URL` | URL base da API (local ou produção) | `https://gov-oportunidades-scraping.vercel.app` |
 | `API_SECRET_KEY` | Chave secreta compartilhada para rotas internas (`X-API-Key`) | `gerar_chave_secreta_forte` |
+| `OPENROUTER_BASE_URL` | *(Opcional)* Endpoint compatível com OpenAI usado pela API (padrão: OpenRouter) | `https://openrouter.ai/api/v1` |
 | `SCRAPY_MAIL_HOST` | Host SMTP para envio de e-mails | `smtp.gmail.com` |
 | `SCRAPY_MAIL_PORT` | Porta SMTP | `587` |
 | `SCRAPY_MAIL_USER` | Usuário/E-mail remetente | `seu.email@gmail.com` |

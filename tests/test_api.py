@@ -2,7 +2,7 @@
 Testes HTTP da API FastAPI (Health, remoção de rotas legadas e Notificações consolidadas) – tests/test_api.py
 =============================================================================================================
 Testa pela fronteira HTTP (`TestClient` + `FakeUsersDB`) com mocks apenas nas fronteiras
-externas (`smtplib.SMTP` e `requests.post` para OpenRouter).
+externas (`smtplib.SMTP` e OpenAI client para OpenRouter).
 """
 from __future__ import annotations
 
@@ -10,7 +10,6 @@ import smtplib
 from unittest.mock import MagicMock, patch
 
 import pytest
-import requests
 from fastapi.testclient import TestClient
 
 from api.app.auth import hash_password
@@ -18,6 +17,15 @@ from tests.conftest import FakeUsersDB, decode_sent_email
 
 INTERNAL_API_KEY = "test-secret-key"
 INTERNAL_HEADERS = {"X-API-Key": INTERNAL_API_KEY}
+
+
+def _openrouter_client(content: str) -> MagicMock:
+    """Mock do cliente OpenAI compatível usado pelos serviços de IA da API."""
+    client = MagicMock()
+    client.chat.completions.create.return_value = MagicMock(
+        choices=[MagicMock(message=MagicMock(content=content))]
+    )
+    return client
 
 
 @pytest.fixture(autouse=True)
@@ -169,7 +177,9 @@ def test_send_notification_ignores_non_approved_or_missing_user(
         )
         user_id = user["id"]
 
-    with patch("smtplib.SMTP") as smtp_mock, patch("requests.post") as openrouter_mock:
+    with patch("smtplib.SMTP") as smtp_mock, patch(
+        "api.app.edital_summary_service.get_openrouter_client"
+    ) as openrouter_mock:
         resp = client.post(
             "/api/internal/notifications/send",
             headers=INTERNAL_HEADERS,
@@ -186,16 +196,6 @@ def test_send_notification_ignores_non_approved_or_missing_user(
 # ─────────────────────────────────────────────────────────────────────────────
 # Envio consolidado, conteúdo do e-mail (OpenRouter/SMTP) e deduplicação
 # ─────────────────────────────────────────────────────────────────────────────
-
-def _mock_openrouter_summary_response(summary_text: str) -> MagicMock:
-    resp = MagicMock()
-    resp.status_code = 200
-    resp.raise_for_status = MagicMock()
-    resp.json.return_value = {
-        "choices": [{"message": {"content": summary_text}}],
-    }
-    return resp
-
 
 def test_send_notification_sends_single_consolidated_email_with_openrouter_summary_and_deduplicates(
     client: TestClient,
@@ -241,8 +241,8 @@ def test_send_notification_sends_single_consolidated_email_with_openrouter_summa
     with (
         patch("smtplib.SMTP") as smtp_mock,
         patch(
-            "requests.post",
-            return_value=_mock_openrouter_summary_response(
+            "api.app.edital_summary_service.get_openrouter_client",
+            return_value=_openrouter_client(
                 "Resumo executivo: seleção para projetos de dados e IA até 30/06."
             ),
         ) as openrouter_mock,
@@ -273,7 +273,9 @@ def test_send_notification_sends_single_consolidated_email_with_openrouter_summa
     assert "/api/unsubscribe" not in body
 
     # Reenvio para o mesmo (user_id, edital_url) é deduplicado sem disparar SMTP/OpenRouter
-    with patch("smtplib.SMTP") as smtp_dup_mock, patch("requests.post") as openrouter_dup_mock:
+    with patch("smtplib.SMTP") as smtp_dup_mock, patch(
+        "api.app.edital_summary_service.get_openrouter_client"
+    ) as openrouter_dup_mock:
         dup_resp = client.post(
             "/api/internal/notifications/send",
             headers=INTERNAL_HEADERS,
@@ -290,8 +292,8 @@ def test_send_notification_sends_single_consolidated_email_with_openrouter_summa
     with (
         patch("smtplib.SMTP") as smtp_other_mock,
         patch(
-            "requests.post",
-            return_value=_mock_openrouter_summary_response("Resumo para outro usuário."),
+            "api.app.edital_summary_service.get_openrouter_client",
+            return_value=_openrouter_client("Resumo para outro usuário."),
         ),
     ):
         other_resp = client.post(
@@ -318,7 +320,9 @@ def test_send_notification_sends_single_consolidated_email_with_openrouter_summa
     assert "Gestão Pública" in other_body
 
     # Mesmo Usuário para outro Edital também deve ser enviado normalmente
-    with patch("smtplib.SMTP") as smtp_new_edital_mock, patch("requests.post") as or_unused_mock:
+    with patch("smtplib.SMTP") as smtp_new_edital_mock, patch(
+        "api.app.edital_summary_service.get_openrouter_client"
+    ) as or_unused_mock:
         new_edital_resp = client.post(
             "/api/internal/notifications/send",
             headers=INTERNAL_HEADERS,
@@ -351,8 +355,13 @@ def test_send_notification_falls_back_to_text_excerpt_when_openrouter_fails_or_u
 
     with (
         patch("smtplib.SMTP") as smtp_mock,
-        patch("requests.post", side_effect=requests.Timeout("OpenRouter timeout")),
+        patch(
+            "api.app.edital_summary_service.get_openrouter_client"
+        ) as openrouter_mock,
     ):
+        openrouter_mock.return_value.chat.completions.create.side_effect = Exception(
+            "OpenRouter timeout"
+        )
         resp = client.post(
             "/api/internal/notifications/send",
             headers=INTERNAL_HEADERS,
@@ -374,7 +383,9 @@ def test_send_notification_falls_back_to_text_excerpt_when_openrouter_fails_or_u
 
     # Sem OPENROUTER_API_KEY configurada: não tenta chamar OpenRouter e ainda envia com fallback
     monkeypatch.setenv("OPENROUTER_API_KEY", "")
-    with patch("smtplib.SMTP") as smtp_no_key_mock, patch("requests.post") as or_mock:
+    with patch("smtplib.SMTP") as smtp_no_key_mock, patch(
+        "api.app.edital_summary_service.get_openrouter_client"
+    ) as or_mock:
         resp_no_key = client.post(
             "/api/internal/notifications/send",
             headers=INTERNAL_HEADERS,
