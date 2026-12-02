@@ -486,6 +486,62 @@ class FakeUsersCursor:
             return
 
         if sql_upper.startswith(
+            "SELECT I.ID, I.TITLE, I.DESCRIPTION, I.STATUS, I.UPDATED_AT, U.STATUS FROM INTERESTS AS I JOIN USERS AS U ON U.ID = I.USER_ID WHERE I.ID = ANY(%S)"
+        ):
+            interest_ids = set(params[0])
+            matching_interests: list[tuple[Any, ...]] = []
+            for interest in self._store.interests.values():
+                if interest["id"] not in interest_ids:
+                    continue
+                user = self._store.by_id.get(interest["user_id"])
+                if not user:
+                    continue
+                matching_interests.append(
+                    (
+                        interest["id"],
+                        interest["title"],
+                        interest["description"],
+                        interest["status"],
+                        interest["updated_at"],
+                        user["status"],
+                    )
+                )
+            self._result = matching_interests
+            return
+
+        if sql_upper.startswith(
+            "SELECT INTEREST_ID, INTEREST_UPDATED_AT, DECISION, JUSTIFICATION FROM RELEVANCE_EVALUATIONS WHERE EDITAL_URL = %S AND INTEREST_ID = ANY(%S)"
+        ):
+            edital_url, interest_ids = params
+            id_set = set(interest_ids)
+            self._result = [
+                (
+                    ev["interest_id"],
+                    ev["interest_updated_at"],
+                    ev["decision"],
+                    ev["justification"],
+                )
+                for ev in self._store.relevance_evaluations
+                if ev["edital_url"] == edital_url and ev["interest_id"] in id_set
+            ]
+            return
+
+        if sql_upper.startswith(
+            "SELECT DECISION, JUSTIFICATION FROM RELEVANCE_EVALUATIONS WHERE EDITAL_URL = %S AND INTEREST_ID = %S AND INTEREST_UPDATED_AT = %S LIMIT 1"
+        ):
+            edital_url, interest_id, interest_updated_at = params
+            norm_updated_at = _normalize_utc(interest_updated_at)
+            for ev in self._store.relevance_evaluations:
+                if (
+                    ev["edital_url"] == edital_url
+                    and ev["interest_id"] == interest_id
+                    and _normalize_utc(ev["interest_updated_at"]) == norm_updated_at
+                ):
+                    self._result = [(ev["decision"], ev["justification"])]
+                    return
+            return
+
+        if sql_upper.startswith(
             "INSERT INTO NOTIFICATIONS (USER_ID, EDITAL_URL) VALUES (%S, %S) ON CONFLICT (USER_ID, EDITAL_URL) DO NOTHING RETURNING ID"
         ):
             user_id, edital_url = params
