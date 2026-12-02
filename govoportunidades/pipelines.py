@@ -12,6 +12,8 @@ try:
 except Exception:  # pragma: no cover - pymongo é opcional
     pymongo = None
 import json
+import os
+import re
 import sqlite3
 from datetime import datetime, timezone
 
@@ -492,6 +494,521 @@ class SubscriberNotificationPipeline:
         except Exception as e:
             spider.logger.error(
                 f"SubscriberNotificationPipeline: falha ao despachar notificação para [{subscriber_email}]: {e}"
+            )
+            return False
+
+
+def _normalize_timestamp(value: str | datetime) -> str:
+    """Normaliza timestamp ISO 8601 ou datetime para representação canônica em UTC."""
+    if isinstance(value, datetime):
+        dt = value
+    else:
+        raw = str(value).strip()
+        if raw.endswith("Z"):
+            raw = raw[:-1] + "+00:00"
+        dt = datetime.fromisoformat(raw)
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    else:
+        dt = dt.astimezone(timezone.utc)
+    return dt.isoformat()
+
+
+def _merge_intervals(intervals: list[tuple[int, int]], sep_len: int) -> list[tuple[int, int]]:
+    """Ordena e mescla intervalos sobrepostos ou cuja distância não exceda o tamanho do separador."""
+    if not intervals:
+        return []
+    ordered = sorted(intervals, key=lambda pair: (pair[0], pair[1]))
+    merged: list[tuple[int, int]] = [ordered[0]]
+    for start, end in ordered[1:]:
+        prev_start, prev_end = merged[-1]
+        if start <= prev_end + sep_len:
+            merged[-1] = (prev_start, max(prev_end, end))
+        else:
+            merged.append((start, end))
+    return merged
+
+
+def _rendered_length(intervals: list[tuple[int, int]], sep_len: int) -> int:
+    """Calcula o comprimento final em caracteres dos trechos mesclados com separadores."""
+    if not intervals:
+        return 0
+    return sum(end - start for start, end in intervals) + sep_len * (len(intervals) - 1)
+
+
+class RelevanceEvaluationPipeline:
+    """
+    Pipeline de Avaliação de Relevância em duas etapas com reaproveitamento por versão.
+
+    Fluxo:
+      1. ``open_spider``: carrega os Interesses ativos de Usuários aprovados e as
+         Avaliações de Relevância já persistidas para a versão atual (`updated_at`)
+         via ``GET /api/internal/interests/active``.
+      2. ``process_item``: para cada Edital com texto extraível e cada Interesse ativo:
+         - Reaproveita decisões já persistidas para `(edital_url, interest_id, updated_at)`.
+         - Etapa 1 (triagem rápida): busca case-insensitive de `triage_terms` no texto.
+           Se nenhum termo casar, registra rejeição sem chamar o OpenRouter.
+         - Etapa 2 (julgamento semântico): monta trecho limitado a `OPENROUTER_MAX_TEXT_LENGTH`
+           combinando início do Edital e janelas ao redor dos termos encontrados, e consulta
+           o OpenRouter para obter decisão (`approved`/`rejected`) e justificativa em português.
+           Em caso de falha do LLM (rede, timeout, 429, 5xx ou JSON inválido), não grava
+           avaliação para permitir retentativa no próximo crawl.
+      3. Persiste o lote de novas avaliações via ``POST /api/internal/relevance-evaluations``.
+    """
+
+    OPENROUTER_URL = "https://openrouter.ai/api/v1/chat/completions"
+    DEFAULT_MODEL = "deepseek/deepseek-chat-v3-0324:free"
+    DEFAULT_MAX_TEXT_LENGTH = 4000
+    EXCERPT_SEPARATOR = "\n[...]\n"
+    STAGE_1_REJECTION_JUSTIFICATION = "Nenhum termo de triagem encontrado no texto do Edital."
+
+    def __init__(
+        self,
+        api_base_url: str,
+        api_secret_key: str,
+        openrouter_api_key: str,
+        openrouter_model: str = DEFAULT_MODEL,
+        max_text_length: int = DEFAULT_MAX_TEXT_LENGTH,
+    ):
+        self.api_base_url = (api_base_url or "").strip().rstrip("/")
+        self.api_secret_key = (api_secret_key or "").strip()
+        self.openrouter_api_key = (openrouter_api_key or "").strip()
+        self.openrouter_model = (openrouter_model or self.DEFAULT_MODEL).strip()
+        self.max_text_length = max(1, int(max_text_length))
+        self.active_interests: list[dict] = []
+        self.evaluated_keys: set[tuple[str, int, str]] = set()
+        self.existing_evaluations: dict[tuple[str, int, str], dict] = {}
+
+    @classmethod
+    def from_crawler(cls, crawler):
+        api_base_url = (
+            crawler.settings.get("API_BASE_URL") or os.getenv("API_BASE_URL", "")
+        ).strip()
+        api_secret_key = (
+            crawler.settings.get("API_SECRET_KEY") or os.getenv("API_SECRET_KEY", "")
+        ).strip()
+        openrouter_api_key = (
+            crawler.settings.get("OPENROUTER_API_KEY") or os.getenv("OPENROUTER_API_KEY", "")
+        ).strip()
+        openrouter_model = (
+            crawler.settings.get("OPENROUTER_MODEL")
+            or os.getenv("OPENROUTER_MODEL", cls.DEFAULT_MODEL)
+        ).strip()
+        raw_max_length = crawler.settings.get("OPENROUTER_MAX_TEXT_LENGTH")
+        if raw_max_length is None or raw_max_length == "":
+            raw_max_length = os.getenv("OPENROUTER_MAX_TEXT_LENGTH", str(cls.DEFAULT_MAX_TEXT_LENGTH))
+        return cls(
+            api_base_url=api_base_url,
+            api_secret_key=api_secret_key,
+            openrouter_api_key=openrouter_api_key,
+            openrouter_model=openrouter_model,
+            max_text_length=int(raw_max_length),
+        )
+
+    # ──────────────────────────────────────────────────────────────────────────
+    # Spider lifecycle
+    # ──────────────────────────────────────────────────────────────────────────
+
+    def open_spider(self, spider):
+        """Carrega Interesses ativos de Usuários aprovados e avaliações já persistidas."""
+        self.active_interests = []
+        self.evaluated_keys = set()
+        self.existing_evaluations = {}
+
+        if not self.api_base_url or not self.api_secret_key:
+            spider.logger.warning(
+                "RelevanceEvaluationPipeline: API_BASE_URL ou API_SECRET_KEY "
+                "não configurados. Avaliação de Relevância desabilitada."
+            )
+            return
+
+        endpoint = f"{self.api_base_url}/api/internal/interests/active"
+        try:
+            resp = requests.get(
+                endpoint,
+                headers={"X-API-Key": self.api_secret_key},
+                timeout=30,
+            )
+            resp.raise_for_status()
+            data = resp.json()
+            interests = data.get("interests", [])
+            self.active_interests = list(interests)
+            for interest in self.active_interests:
+                interest_id = interest["id"]
+                norm_updated_at = _normalize_timestamp(interest["updated_at"])
+                for ev in interest.get("evaluations", []):
+                    key = (ev["edital_url"], interest_id, norm_updated_at)
+                    self.evaluated_keys.add(key)
+                    self.existing_evaluations[key] = ev
+            spider.logger.info(
+                "RelevanceEvaluationPipeline: %d Interesse(s) ativo(s) e %d Avaliação(ões) vigente(s) carregada(s).",
+                len(self.active_interests),
+                len(self.evaluated_keys),
+            )
+        except Exception as e:
+            spider.logger.error(
+                "RelevanceEvaluationPipeline: falha ao carregar Interesses ativos da API: %s",
+                e,
+            )
+            self.active_interests = []
+            self.evaluated_keys = set()
+            self.existing_evaluations = {}
+
+    # ──────────────────────────────────────────────────────────────────────────
+    # Item processing
+    # ──────────────────────────────────────────────────────────────────────────
+
+    def process_item(self, item, spider):
+        adapter = ItemAdapter(item)
+        url = (adapter.get("url") or "").strip()
+        text = adapter.get("text") or ""
+
+        if not url or not text.strip():
+            spider.logger.warning(
+                "RelevanceEvaluationPipeline: Edital descartado por ausência de URL ou texto extraível (%s).",
+                url or "<sem URL>",
+            )
+            raise DropItem(f"Edital sem URL ou texto extraível: {url or '<sem URL>'}")
+
+        if not self.active_interests:
+            adapter["approved_evaluations"] = []
+            return item
+
+        new_evaluations: list[dict] = []
+
+        for interest in self.active_interests:
+            interest_id = interest["id"]
+            updated_at = interest["updated_at"]
+            norm_updated_at = _normalize_timestamp(updated_at)
+            eval_key = (url, interest_id, norm_updated_at)
+
+            # Reaproveitamento por versão: se já avaliado nesta versão do Interesse, pula completamente
+            if eval_key in self.evaluated_keys:
+                continue
+
+            matched_terms = self._match_triage_terms(text, interest.get("triage_terms") or [])
+
+            if not matched_terms:
+                new_evaluations.append(
+                    {
+                        "edital_url": url,
+                        "interest_id": interest_id,
+                        "interest_updated_at": updated_at,
+                        "stage_1_passed": False,
+                        "decision": "rejected",
+                        "justification": self.STAGE_1_REJECTION_JUSTIFICATION,
+                    }
+                )
+                continue
+
+            excerpt = self._build_context_excerpt(text, matched_terms)
+            judgment = self._evaluate_with_openrouter(
+                interest=interest,
+                excerpt=excerpt,
+                matched_terms=matched_terms,
+                edital_url=url,
+                spider=spider,
+            )
+            if judgment is None:
+                # Falha segura para retentativa: não grava nem persiste avaliação para este par
+                continue
+
+            decision, justification = judgment
+            new_evaluations.append(
+                {
+                    "edital_url": url,
+                    "interest_id": interest_id,
+                    "interest_updated_at": updated_at,
+                    "stage_1_passed": True,
+                    "decision": decision,
+                    "justification": justification,
+                }
+            )
+
+        approved_evaluations: list[dict] = []
+        if new_evaluations:
+            if self._persist_evaluations(new_evaluations, spider):
+                for ev in new_evaluations:
+                    key = (
+                        ev["edital_url"],
+                        ev["interest_id"],
+                        _normalize_timestamp(ev["interest_updated_at"]),
+                    )
+                    self.evaluated_keys.add(key)
+                    self.existing_evaluations[key] = ev
+                    if ev["decision"] == "approved":
+                        approved_evaluations.append(ev)
+
+        adapter["approved_evaluations"] = approved_evaluations
+        return item
+
+    # ──────────────────────────────────────────────────────────────────────────
+    # Etapa 1 – Triagem rápida por termos
+    # ──────────────────────────────────────────────────────────────────────────
+
+    @staticmethod
+    def _match_triage_terms(text: str, triage_terms: list[str]) -> list[str]:
+        """Retorna os termos de triagem não vazios encontrados no texto (case-insensitive)."""
+        text_cf = text.casefold()
+        matched: list[str] = []
+        for raw_term in triage_terms:
+            term = (raw_term or "").strip()
+            if not term:
+                continue
+            if term.casefold() in text_cf:
+                matched.append(term)
+        return matched
+
+    # ──────────────────────────────────────────────────────────────────────────
+    # Etapa 2 – Montagem de trecho de contexto + Julgamento semântico
+    # ──────────────────────────────────────────────────────────────────────────
+
+    def _build_context_excerpt(self, text: str, matched_terms: list[str]) -> str:
+        """
+        Constrói um trecho de contexto de até `max_text_length` caracteres combinando:
+        1. A porção inicial do Edital, e
+        2. Janelas de contexto ao redor das ocorrências dos termos de triagem casados,
+           mesclando/deduplicando sobreposições de forma limpa.
+        """
+        max_len = self.max_text_length
+        if len(text) <= max_len:
+            return text
+
+        sep = self.EXCERPT_SEPARATOR
+        sep_len = len(sep)
+        opening_budget = max_len // 2
+
+        # Coleta todas as ocorrências (start, end, term_key) ordenadas por posição
+        occurrences: list[tuple[int, int, str]] = []
+        for term in matched_terms:
+            term_key = term.casefold()
+            for match in re.finditer(re.escape(term), text, flags=re.IGNORECASE):
+                occurrences.append((match.start(), match.end(), term_key))
+
+        if not occurrences:
+            return text[:max_len]
+
+        occurrences.sort(key=lambda item: (item[0], item[1]))
+        tail_occurrences = [occ for occ in occurrences if occ[1] > opening_budget]
+
+        if not tail_occurrences:
+            return text[:max_len]
+
+        # Prioriza a primeira ocorrência além da abertura para cada termo distinto
+        prioritized: list[tuple[int, int]] = []
+        seen_terms: set[str] = set()
+        rest: list[tuple[int, int]] = []
+        for start, end, term_key in tail_occurrences:
+            if term_key not in seen_terms:
+                seen_terms.add(term_key)
+                prioritized.append((start, end))
+            else:
+                rest.append((start, end))
+        prioritized.extend(rest)
+
+        selected: list[tuple[int, int]] = [(0, opening_budget)]
+        remaining_initial = max_len - opening_budget
+        default_pad = min(300, max(20, (remaining_initial - sep_len) // 2))
+
+        for m_start, m_end in prioritized:
+            if any(s <= m_start and m_end <= e for s, e in selected):
+                continue
+
+            w_start = max(0, m_start - default_pad)
+            w_end = min(len(text), m_end + default_pad)
+            candidate = _merge_intervals(selected + [(w_start, w_end)], sep_len)
+            if _rendered_length(candidate, sep_len) <= max_len:
+                selected = candidate
+                continue
+
+            avail = max_len - _rendered_length(selected, sep_len)
+            if avail <= 0:
+                break
+
+            touches_existing = any(
+                m_start <= e + sep_len and m_end + sep_len >= s for s, e in selected
+            )
+            overhead = 0 if touches_existing else sep_len
+            usable = avail - overhead
+            match_len = m_end - m_start
+            if usable >= match_len:
+                extra = usable - match_len
+                left_pad = extra // 2
+                right_pad = extra - left_pad
+                sw_start = max(0, m_start - left_pad)
+                sw_end = min(len(text), m_end + right_pad)
+                # Reaproveita eventual sobra caso a janela encoste nos limites do texto
+                used = sw_end - sw_start
+                if used < usable:
+                    deficit = usable - used
+                    if sw_start > 0:
+                        sw_start = max(0, sw_start - deficit)
+                    elif sw_end < len(text):
+                        sw_end = min(len(text), sw_end + deficit)
+                candidate = _merge_intervals(selected + [(sw_start, sw_end)], sep_len)
+                if _rendered_length(candidate, sep_len) <= max_len:
+                    selected = candidate
+
+        # Expande o trecho inicial caso haja orçamento remanescente
+        spare = max_len - _rendered_length(selected, sep_len)
+        if spare > 0 and selected:
+            first_start, first_end = selected[0]
+            expanded_first = (first_start, min(len(text), first_end + spare))
+            candidate = _merge_intervals([expanded_first] + selected[1:], sep_len)
+            if _rendered_length(candidate, sep_len) <= max_len:
+                selected = candidate
+
+        excerpt = sep.join(text[s:e] for s, e in selected)
+        if len(excerpt) > max_len:
+            excerpt = excerpt[:max_len]
+        return excerpt
+
+    @staticmethod
+    def _parse_llm_judgment(content: str) -> tuple[str, str]:
+        """Faz parse defensivo do JSON retornado pelo OpenRouter e valida decisão e justificativa."""
+        if not isinstance(content, str) or not content.strip():
+            raise ValueError("Resposta vazia do OpenRouter.")
+
+        cleaned = content.strip()
+        fence_match = re.match(
+            r"^```(?:json)?\s*(.*?)\s*```$",
+            cleaned,
+            flags=re.IGNORECASE | re.DOTALL,
+        )
+        if fence_match:
+            cleaned = fence_match.group(1).strip()
+
+        try:
+            parsed = json.loads(cleaned)
+        except json.JSONDecodeError:
+            start_idx = cleaned.find("{")
+            end_idx = cleaned.rfind("}")
+            if start_idx == -1 or end_idx == -1 or end_idx <= start_idx:
+                raise
+            parsed = json.loads(cleaned[start_idx : end_idx + 1])
+
+        if not isinstance(parsed, dict):
+            raise ValueError("Resposta JSON do OpenRouter não é um objeto.")
+
+        decision_raw = parsed.get("decision")
+        if not isinstance(decision_raw, str):
+            raise ValueError("Campo 'decision' ausente ou inválido na resposta do OpenRouter.")
+        decision = decision_raw.strip().lower()
+        if decision not in {"approved", "rejected"}:
+            raise ValueError(f"Decisão inválida retornada pelo OpenRouter: {decision_raw!r}")
+
+        justification_raw = parsed.get("justification")
+        if not isinstance(justification_raw, str) or not justification_raw.strip():
+            raise ValueError("Campo 'justification' ausente ou vazio na resposta do OpenRouter.")
+        justification = justification_raw.strip()
+
+        return decision, justification
+
+    def _evaluate_with_openrouter(
+        self,
+        *,
+        interest: dict,
+        excerpt: str,
+        matched_terms: list[str],
+        edital_url: str,
+        spider,
+    ) -> tuple[str, str] | None:
+        """Executa o julgamento semântico (Etapa 2) no OpenRouter; retorna None em falhas."""
+        interest_id = interest.get("id")
+        if not self.openrouter_api_key:
+            spider.logger.error(
+                "RelevanceEvaluationPipeline: OPENROUTER_API_KEY não configurada; "
+                "avaliação semântica do Interesse %s para %s será retentada em execução futura.",
+                interest_id,
+                edital_url,
+            )
+            return None
+
+        headers = {
+            "Authorization": f"Bearer {self.openrouter_api_key}",
+            "Content-Type": "application/json",
+            "HTTP-Referer": "https://github.com/MatheusNascimentoti99/govOportunidadesScraping",
+            "X-Title": "GovOportunidades Crawler",
+        }
+        payload = {
+            "model": self.openrouter_model,
+            "messages": [
+                {
+                    "role": "system",
+                    "content": (
+                        "Você é um avaliador especializado em Editais e oportunidades do governo brasileiro. "
+                        "Realize a Avaliação de Relevância comparando o Interesse do Usuário com o trecho do Edital. "
+                        "Responda EXCLUSIVAMENTE com um JSON válido contendo as chaves "
+                        '"decision" ("approved" ou "rejected") e "justification" (justificativa objetiva em português). '
+                        'Use "approved" somente quando o Edital corresponder ao critério do Interesse; '
+                        'caso contrário, use "rejected".'
+                    ),
+                },
+                {
+                    "role": "user",
+                    "content": (
+                        f"Interesse do Usuário:\n"
+                        f"- Título: {interest.get('title', '')}\n"
+                        f"- Descrição: {interest.get('description', '')}\n"
+                        f"- Termos de triagem encontrados: {', '.join(matched_terms)}\n\n"
+                        f"Trecho do Edital:\n{excerpt}"
+                    ),
+                },
+            ],
+        }
+
+        try:
+            resp = requests.post(
+                self.OPENROUTER_URL,
+                headers=headers,
+                data=json.dumps(payload),
+                timeout=60,
+            )
+            resp.raise_for_status()
+            data = resp.json()
+            content = data["choices"][0]["message"]["content"]
+            return self._parse_llm_judgment(content)
+        except Exception as e:
+            spider.logger.error(
+                "RelevanceEvaluationPipeline: falha na Etapa 2 (OpenRouter) para Interesse %s e Edital %s: %s",
+                interest_id,
+                edital_url,
+                e,
+            )
+            return None
+
+    # ──────────────────────────────────────────────────────────────────────────
+    # Persistência em lote na API interna
+    # ──────────────────────────────────────────────────────────────────────────
+
+    def _persist_evaluations(self, evaluations: list[dict], spider) -> bool:
+        """Persiste um lote de Avaliações de Relevância via POST /api/internal/relevance-evaluations."""
+        if not self.api_base_url or not self.api_secret_key:
+            spider.logger.warning(
+                "RelevanceEvaluationPipeline: API_BASE_URL ou API_SECRET_KEY ausentes; "
+                "não foi possível persistir Avaliações de Relevância."
+            )
+            return False
+
+        endpoint = f"{self.api_base_url}/api/internal/relevance-evaluations"
+        payload = {"evaluations": evaluations}
+        try:
+            resp = requests.post(
+                endpoint,
+                headers={
+                    "X-API-Key": self.api_secret_key,
+                    "Content-Type": "application/json",
+                },
+                data=json.dumps(payload),
+                timeout=30,
+            )
+            resp.raise_for_status()
+            return True
+        except Exception as e:
+            spider.logger.error(
+                "RelevanceEvaluationPipeline: falha ao persistir %d Avaliação(ões) de Relevância: %s",
+                len(evaluations),
+                e,
             )
             return False
 

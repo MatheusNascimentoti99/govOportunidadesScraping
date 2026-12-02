@@ -164,6 +164,29 @@ def _ensure_schema(conn) -> None:
         )
         cur.execute(
             """
+            CREATE TABLE IF NOT EXISTS relevance_evaluations (
+                id                  SERIAL PRIMARY KEY,
+                edital_url          TEXT NOT NULL,
+                interest_id         INTEGER NOT NULL REFERENCES interests(id) ON DELETE CASCADE,
+                interest_updated_at TIMESTAMPTZ NOT NULL,
+                stage_1_passed      BOOLEAN NOT NULL,
+                decision            TEXT NOT NULL
+                                    CONSTRAINT relevance_evaluations_decision_check
+                                    CHECK (decision IN ('approved', 'rejected')),
+                justification       TEXT NOT NULL DEFAULT '',
+                evaluated_at        TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                UNIQUE (edital_url, interest_id, interest_updated_at)
+            );
+            """
+        )
+        cur.execute(
+            """
+            CREATE INDEX IF NOT EXISTS idx_relevance_evaluations_interest_version
+                ON relevance_evaluations (interest_id, interest_updated_at);
+            """
+        )
+        cur.execute(
+            """
             CREATE TABLE IF NOT EXISTS subscribers (
                 id                SERIAL PRIMARY KEY,
                 email             TEXT NOT NULL UNIQUE,
