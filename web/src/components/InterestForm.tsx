@@ -89,7 +89,8 @@ export function InterestForm({
           placeholder="Ex.: ciência de dados, inteligência artificial, python"
         />
         <span className="field-hint">
-          Opcional. Separe múltiplos termos por vírgula ou deixe em branco.
+          Opcional. Separe múltiplos termos por vírgula ou deixe em branco para geração automática
+          ao salvar.
         </span>
       </div>
 

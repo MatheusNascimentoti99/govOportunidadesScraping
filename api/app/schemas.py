@@ -208,7 +208,10 @@ class _InterestPayloadBase(BaseModel):
     )
     triage_terms: List[str] = Field(
         default_factory=list,
-        description="Lista opcional de termos de triagem informados pelo Usuário.",
+        description=(
+            "Lista opcional de termos de triagem informados pelo Usuário. "
+            "Quando omitida ou vazia, os termos são gerados automaticamente ao salvar."
+        ),
         examples=[["inteligência artificial", "machine learning"]],
     )
 
