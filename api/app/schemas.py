@@ -10,6 +10,21 @@ UserRole = Literal["user", "admin"]
 UserStatus = Literal["pending", "approved", "rejected"]
 InterestStatus = Literal["active", "paused"]
 RelevanceDecision = Literal["approved", "rejected"]
+Stage2EvaluationStatus = Literal["evaluated", "reused", "skipped_stale", "failed"]
+MAX_STAGE2_BATCH_SIZE = 10
+
+
+def _normalize_datetime_utc(value: datetime) -> datetime:
+    if value.tzinfo is None:
+        return value.replace(tzinfo=timezone.utc)
+    return value.astimezone(timezone.utc)
+
+
+def _strip_required_text(value: str, error_message: str) -> str:
+    trimmed = value.strip()
+    if not trimmed:
+        raise ValueError(error_message)
+    return trimmed
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -413,17 +428,12 @@ class RelevanceEvaluationCreateItem(BaseModel):
     @field_validator("edital_url")
     @classmethod
     def edital_url_must_not_be_blank(cls, value: str) -> str:
-        trimmed = value.strip()
-        if not trimmed:
-            raise ValueError("A URL do Edital é obrigatória.")
-        return trimmed
+        return _strip_required_text(value, "A URL do Edital é obrigatória.")
 
     @field_validator("interest_updated_at")
     @classmethod
     def normalize_interest_updated_at_utc(cls, value: datetime) -> datetime:
-        if value.tzinfo is None:
-            return value.replace(tzinfo=timezone.utc)
-        return value.astimezone(timezone.utc)
+        return _normalize_datetime_utc(value)
 
 
 class RelevanceEvaluationBatchRequest(BaseModel):
@@ -450,6 +460,127 @@ class RelevanceEvaluationBatchResponse(BaseModel):
         ...,
         description="Total de Avaliações recebidas no lote.",
         examples=[2],
+    )
+
+
+class Stage2EvaluationItemRequest(BaseModel):
+    """Item candidato à Etapa 2 (julgamento semântico via IA) enviado pelo crawler."""
+    interest_id: int = Field(
+        ...,
+        ge=1,
+        description="Identificador do Interesse que passou pela Etapa 1.",
+        examples=[1],
+    )
+    interest_updated_at: datetime = Field(
+        ...,
+        description="Timestamp `updated_at` da versão do Interesse observada pelo crawler.",
+    )
+    matched_terms: List[str] = Field(
+        default_factory=list,
+        description="Termos de triagem encontrados na Etapa 1 para o Edital.",
+        examples=[["inteligência artificial", "ciência de dados"]],
+    )
+    excerpt: str = Field(
+        ...,
+        min_length=1,
+        description="Recorte de contexto do Edital preparado pelo crawler para avaliação semântica.",
+        examples=["EDITAL DE CHAMAMENTO PÚBLICO... Termo encontrado no anexo..."],
+    )
+
+    @field_validator("interest_updated_at")
+    @classmethod
+    def normalize_interest_updated_at_utc(cls, value: datetime) -> datetime:
+        return _normalize_datetime_utc(value)
+
+    @field_validator("matched_terms", mode="before")
+    @classmethod
+    def coerce_none_matched_terms(cls, value: object) -> object:
+        if value is None:
+            return []
+        return value
+
+    @field_validator("matched_terms")
+    @classmethod
+    def normalize_matched_terms(cls, values: List[str]) -> List[str]:
+        normalized: list[str] = []
+        seen: set[str] = set()
+        for raw in values:
+            term = raw.strip()
+            if not term:
+                continue
+            key = term.casefold()
+            if key in seen:
+                continue
+            seen.add(key)
+            normalized.append(term)
+        return normalized
+
+    @field_validator("excerpt")
+    @classmethod
+    def excerpt_must_not_be_blank(cls, value: str) -> str:
+        return _strip_required_text(value, "O recorte de contexto do Edital é obrigatório.")
+
+
+class Stage2EvaluationBatchRequest(BaseModel):
+    """Lote limitado de itens para avaliação semântica da Etapa 2 na API interna."""
+    edital_url: str = Field(
+        ...,
+        min_length=1,
+        description="URL completa do Edital em avaliação.",
+        examples=["https://oportunidades.sigepe.gov.br/oportunidades/exemplo/123"],
+    )
+    items: List[Stage2EvaluationItemRequest] = Field(
+        ...,
+        min_length=1,
+        max_length=MAX_STAGE2_BATCH_SIZE,
+        description=f"Lista limitada de 1 a {MAX_STAGE2_BATCH_SIZE} Interesses aprovados na Etapa 1.",
+    )
+
+    @field_validator("edital_url")
+    @classmethod
+    def edital_url_must_not_be_blank(cls, value: str) -> str:
+        return _strip_required_text(value, "A URL do Edital é obrigatória.")
+
+
+class Stage2EvaluationItemResult(BaseModel):
+    """Desfecho individual de um item avaliado no lote da Etapa 2."""
+    interest_id: int = Field(..., examples=[1])
+    interest_updated_at: datetime = Field(
+        ...,
+        description="Timestamp `updated_at` normalizado em UTC do item avaliado.",
+    )
+    status: Stage2EvaluationStatus = Field(
+        ...,
+        description="Resultado do processamento ('evaluated', 'reused', 'skipped_stale' ou 'failed').",
+        examples=["evaluated"],
+    )
+    decision: RelevanceDecision | None = Field(
+        default=None,
+        description="Decisão semântica ('approved' ou 'rejected') quando disponível.",
+        examples=["approved"],
+    )
+    justification: str | None = Field(
+        default=None,
+        description="Justificativa textual da decisão quando disponível.",
+        examples=["O Edital contempla contratação de projetos de IA aplicada ao setor público."],
+    )
+    error: str | None = Field(
+        default=None,
+        description="Descrição do erro quando status for 'failed'.",
+        examples=[None],
+    )
+
+
+class Stage2EvaluationBatchResponse(BaseModel):
+    """Resposta do lote de avaliação semântica da Etapa 2."""
+    edital_url: str = Field(
+        ...,
+        description="URL completa do Edital avaliado.",
+        examples=["https://oportunidades.sigepe.gov.br/oportunidades/exemplo/123"],
+    )
+    results: List[Stage2EvaluationItemResult] = Field(
+        ...,
+        description="Lista com o desfecho individual de cada item na mesma ordem recebida.",
     )
 
 

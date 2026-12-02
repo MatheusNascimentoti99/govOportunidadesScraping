@@ -64,6 +64,7 @@ A documentação interativa completa com possibilidade de testes diretos pode se
 |---|---|---|
 | `GET` | `/api/internal/interests/active` | Lista Interesses ativos de Usuários aprovados e avaliações da versão atual. |
 | `POST` | `/api/internal/relevance-evaluations` | Persiste em lote Avaliações de Relevância concluídas pelo crawler. |
+| `POST` | `/api/internal/relevance-evaluations/evaluate` | Executa em lote o julgamento semântico da Etapa 2 via cliente OpenAI-compatível e persiste os resultados válidos. |
 | `POST` | `/api/internal/notifications/send` | Valida Usuário aprovado, garante deduplicação por `(user_id, edital_url)` e envia e-mail consolidado. |
 
 ---
@@ -84,6 +85,7 @@ A documentação interativa completa com possibilidade de testes diretos pode se
 │   │   ├── internal_relevance_routes.py  # Rotas internas de Interesses ativos e avaliações
 │   │   ├── llm_client.py                 # Fábrica compartilhada de cliente OpenAI-compatível
 │   │   ├── models.py                     # Camada de banco de dados PostgreSQL
+│   │   ├── relevance_evaluation_service.py  # Avaliação semântica da Etapa 2 via cliente OpenAI-compatível
 │   │   ├── routes.py                     # Rota interna de notificação consolidada e health check
 │   │   ├── schemas.py                    # Schemas Pydantic com validação de dados
 │   │   ├── settings.py                   # Variáveis de ambiente da API
