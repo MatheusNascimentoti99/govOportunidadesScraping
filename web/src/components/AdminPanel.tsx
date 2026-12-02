@@ -31,25 +31,52 @@ const ACTION_CONFIG: Record<
   {
     execute: (userId: number) => Promise<AdminUser>;
     successMessage: (email: string) => string;
-    fallbackError: string;
   }
 > = {
   approve: {
     execute: approveAdminUser,
     successMessage: (email) => `Usuário ${email} aprovado com sucesso.`,
-    fallbackError: "Não foi possível aprovar o Usuário.",
   },
   reject: {
     execute: rejectAdminUser,
     successMessage: (email) => `Cadastro de ${email} recusado com sucesso.`,
-    fallbackError: "Não foi possível recusar o Usuário.",
   },
   disable: {
     execute: disableAdminUser,
     successMessage: (email) => `Usuário ${email} desativado com sucesso.`,
-    fallbackError: "Não foi possível desativar o Usuário.",
   },
 };
+
+interface AccessDeniedViewProps {
+  message: string;
+  linkHref: string;
+  linkLabel: string;
+  linkClassName: string;
+}
+
+function AccessDeniedView({
+  message,
+  linkHref,
+  linkLabel,
+  linkClassName,
+}: AccessDeniedViewProps) {
+  return (
+    <div className="page-shell">
+      <TopBar subtitle="Painel do Admin" />
+      <main className="main-center">
+        <section className="card auth-card" aria-label="Acesso restrito">
+          <h1 className="panel-title">Acesso negado</h1>
+          <p className="panel-text">{message}</p>
+          <div className="panel-actions">
+            <Link href={linkHref} className={linkClassName}>
+              {linkLabel}
+            </Link>
+          </div>
+        </section>
+      </main>
+    </div>
+  );
+}
 
 export function AdminPanel() {
   const [currentUser, setCurrentUser] = useState<AuthenticatedUser | null>(null);
@@ -116,7 +143,11 @@ export function AdminPanel() {
       setUsers((prev) => prev.map((item) => (item.id === updated.id ? updated : item)));
       setFeedbackMessage(config.successMessage(updated.email));
     } catch (err) {
-      setErrorMessage(err instanceof ApiError ? err.message : config.fallbackError);
+      setErrorMessage(
+        err instanceof ApiError
+          ? err.message
+          : "Erro de comunicação com o servidor. Tente novamente.",
+      );
     } finally {
       setBusyUserId(null);
     }
@@ -134,44 +165,23 @@ export function AdminPanel() {
 
   if (!currentUser) {
     return (
-      <div className="page-shell">
-        <TopBar subtitle="Painel do Admin" />
-        <main className="main-center">
-          <section className="card auth-card" aria-label="Acesso restrito">
-            <h1 className="panel-title">Acesso negado</h1>
-            <p className="panel-text">
-              Esta área é restrita a Admin. Faça login com uma conta de Admin para continuar.
-            </p>
-            <div className="panel-actions">
-              <Link href="/login" className="btn btn-primary">
-                Fazer login
-              </Link>
-            </div>
-          </section>
-        </main>
-      </div>
+      <AccessDeniedView
+        message="Esta área é restrita a Admin. Faça login como Admin para continuar."
+        linkHref="/login"
+        linkLabel="Fazer login"
+        linkClassName="btn btn-primary"
+      />
     );
   }
 
   if (currentUser.role !== "admin") {
     return (
-      <div className="page-shell">
-        <TopBar subtitle="Painel do Admin" />
-        <main className="main-center">
-          <section className="card auth-card" aria-label="Acesso restrito">
-            <h1 className="panel-title">Acesso negado</h1>
-            <p className="panel-text">
-              Acesso restrito a Admin. Seu perfil atual não possui permissão para gerenciar
-              Usuários.
-            </p>
-            <div className="panel-actions">
-              <Link href="/" className="btn btn-secondary">
-                Voltar ao painel
-              </Link>
-            </div>
-          </section>
-        </main>
-      </div>
+      <AccessDeniedView
+        message="Acesso restrito a Admin. Seu perfil atual não possui permissão para gerenciar Usuários."
+        linkHref="/"
+        linkLabel="Voltar ao painel"
+        linkClassName="btn btn-secondary"
+      />
     );
   }
 

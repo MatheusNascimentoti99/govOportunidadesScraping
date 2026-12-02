@@ -5,7 +5,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, status
 
 from .auth import AuthenticatedUser, require_admin
 from .email_service import send_registration_decision_email
@@ -120,7 +120,6 @@ def list_users(
 )
 def approve_user(
     user_id: int,
-    background_tasks: BackgroundTasks,
     _admin: AuthenticatedUser = Depends(require_admin),
     conn=Depends(get_db),
 ):
@@ -131,7 +130,7 @@ def approve_user(
         new_status="active",
         conflict_detail="Apenas Usuários com status pendente podem ser aprovados.",
     )
-    background_tasks.add_task(send_registration_decision_email, user["email"], "approved")
+    send_registration_decision_email(user["email"], "approved")
     return user
 
 
@@ -154,7 +153,6 @@ def approve_user(
 )
 def reject_user(
     user_id: int,
-    background_tasks: BackgroundTasks,
     _admin: AuthenticatedUser = Depends(require_admin),
     conn=Depends(get_db),
 ):
@@ -165,7 +163,7 @@ def reject_user(
         new_status="rejected",
         conflict_detail="Apenas Usuários com status pendente podem ser recusados.",
     )
-    background_tasks.add_task(send_registration_decision_email, user["email"], "rejected")
+    send_registration_decision_email(user["email"], "rejected")
     return user
 
 

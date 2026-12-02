@@ -309,7 +309,7 @@ def test_admin_disables_active_user_blocks_login_and_revokes_existing_session(
     assert "desativado" in login_resp.json()["detail"].lower()
 
 
-def test_admin_cannot_disable_own_account(client: TestClient, fake_db: FakeUsersDB):
+def test_admin_cannot_disable_own_access(client: TestClient, fake_db: FakeUsersDB):
     admin = _login_as(client, fake_db, email="admin@gov.br", role="admin", status="active")
 
     resp = client.post(f"/api/admin/users/{admin['id']}/disable")

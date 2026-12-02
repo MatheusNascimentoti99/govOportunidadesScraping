@@ -10,6 +10,19 @@ export interface AdminUsersResponse {
   total: number;
 }
 
+async function postAdminUserAction(
+  userId: number,
+  action: "approve" | "reject" | "disable",
+  fallbackError: string,
+): Promise<AdminUser> {
+  const response = await apiRequest(
+    `/api/admin/users/${userId}/${action}`,
+    { method: "POST" },
+    fallbackError,
+  );
+  return (await response.json()) as AdminUser;
+}
+
 export async function fetchAdminUsers(): Promise<AdminUser[]> {
   const response = await apiRequest(
     "/api/admin/users",
@@ -20,29 +33,14 @@ export async function fetchAdminUsers(): Promise<AdminUser[]> {
   return data.users;
 }
 
-export async function approveAdminUser(userId: number): Promise<AdminUser> {
-  const response = await apiRequest(
-    `/api/admin/users/${userId}/approve`,
-    { method: "POST" },
-    "Não foi possível aprovar o Usuário.",
-  );
-  return (await response.json()) as AdminUser;
+export function approveAdminUser(userId: number): Promise<AdminUser> {
+  return postAdminUserAction(userId, "approve", "Não foi possível aprovar o Usuário.");
 }
 
-export async function rejectAdminUser(userId: number): Promise<AdminUser> {
-  const response = await apiRequest(
-    `/api/admin/users/${userId}/reject`,
-    { method: "POST" },
-    "Não foi possível recusar o Usuário.",
-  );
-  return (await response.json()) as AdminUser;
+export function rejectAdminUser(userId: number): Promise<AdminUser> {
+  return postAdminUserAction(userId, "reject", "Não foi possível recusar o Usuário.");
 }
 
-export async function disableAdminUser(userId: number): Promise<AdminUser> {
-  const response = await apiRequest(
-    `/api/admin/users/${userId}/disable`,
-    { method: "POST" },
-    "Não foi possível desativar o Usuário.",
-  );
-  return (await response.json()) as AdminUser;
+export function disableAdminUser(userId: number): Promise<AdminUser> {
+  return postAdminUserAction(userId, "disable", "Não foi possível desativar o Usuário.");
 }

@@ -10,50 +10,6 @@ function jsonResponse(body: unknown, status = 200): Response {
   });
 }
 
-describe("AdminPanel — Controle de acesso", () => {
-  afterEach(() => {
-    vi.restoreAllMocks();
-  });
-
-  it("nega acesso a visitante não autenticado sem consultar /api/admin/users", async () => {
-    const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
-      const url = String(input);
-      if (url === "/api/auth/me") {
-        return jsonResponse({ detail: "Autenticação necessária." }, 401);
-      }
-      throw new Error(`Chamada inesperada: ${url}`);
-    });
-
-    render(<AdminPanel />);
-
-    expect(await screen.findByRole("heading", { name: /acesso negado/i })).toBeInTheDocument();
-    expect(screen.getByRole("link", { name: /fazer login/i })).toHaveAttribute("href", "/login");
-    expect(fetchMock).not.toHaveBeenCalledWith("/api/admin/users", expect.anything());
-  });
-
-  it("nega acesso a Usuário comum autenticado sem consultar /api/admin/users", async () => {
-    const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
-      const url = String(input);
-      if (url === "/api/auth/me") {
-        return jsonResponse({
-          id: 2,
-          email: "pesquisador@gov.br",
-          role: "user",
-          status: "active",
-        });
-      }
-      throw new Error(`Chamada inesperada: ${url}`);
-    });
-
-    render(<AdminPanel />);
-
-    expect(await screen.findByRole("heading", { name: /acesso negado/i })).toBeInTheDocument();
-    expect(screen.getByText(/restrito a admin/i)).toBeInTheDocument();
-    expect(screen.getByRole("link", { name: /voltar ao painel/i })).toHaveAttribute("href", "/");
-    expect(fetchMock).not.toHaveBeenCalledWith("/api/admin/users", expect.anything());
-  });
-});
-
 const SAMPLE_ADMIN = {
   id: 1,
   email: "admin@gov.br",
@@ -104,22 +60,76 @@ const SAMPLE_USERS = [
   },
 ] as const;
 
+type ActionResponder = (url: string, init?: RequestInit) => Response | undefined;
+
+function mockAdminFetch(onAction?: ActionResponder) {
+  return vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+    const url = String(input);
+    if (url === "/api/auth/me") {
+      return jsonResponse(SAMPLE_ADMIN);
+    }
+    if (url === "/api/admin/users") {
+      return jsonResponse({ users: SAMPLE_USERS, total: SAMPLE_USERS.length });
+    }
+    const actionResponse = onAction?.(url, init);
+    if (actionResponse) {
+      return actionResponse;
+    }
+    throw new Error(`Chamada inesperada: ${url}`);
+  });
+}
+
+describe("AdminPanel — Controle de acesso", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it("nega acesso a visitante não autenticado sem consultar /api/admin/users", async () => {
+    const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = String(input);
+      if (url === "/api/auth/me") {
+        return jsonResponse({ detail: "Autenticação necessária." }, 401);
+      }
+      throw new Error(`Chamada inesperada: ${url}`);
+    });
+
+    render(<AdminPanel />);
+
+    expect(await screen.findByRole("heading", { name: /acesso negado/i })).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: /fazer login/i })).toHaveAttribute("href", "/login");
+    expect(fetchMock).not.toHaveBeenCalledWith("/api/admin/users", expect.anything());
+  });
+
+  it("nega acesso a Usuário comum autenticado sem consultar /api/admin/users", async () => {
+    const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = String(input);
+      if (url === "/api/auth/me") {
+        return jsonResponse({
+          id: 2,
+          email: "pesquisador@gov.br",
+          role: "user",
+          status: "active",
+        });
+      }
+      throw new Error(`Chamada inesperada: ${url}`);
+    });
+
+    render(<AdminPanel />);
+
+    expect(await screen.findByRole("heading", { name: /acesso negado/i })).toBeInTheDocument();
+    expect(screen.getByText(/restrito a admin/i)).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: /voltar ao painel/i })).toHaveAttribute("href", "/");
+    expect(fetchMock).not.toHaveBeenCalledWith("/api/admin/users", expect.anything());
+  });
+});
+
 describe("AdminPanel — Listagem de Usuários em todos os status", () => {
   afterEach(() => {
     vi.restoreAllMocks();
   });
 
   it("exibe Usuários em todos os status com ações compatíveis para cada estado", async () => {
-    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
-      const url = String(input);
-      if (url === "/api/auth/me") {
-        return jsonResponse(SAMPLE_ADMIN);
-      }
-      if (url === "/api/admin/users") {
-        return jsonResponse({ users: SAMPLE_USERS, total: SAMPLE_USERS.length });
-      }
-      throw new Error(`Chamada inesperada: ${url}`);
-    });
+    mockAdminFetch();
 
     render(<AdminPanel />);
 
@@ -157,21 +167,10 @@ describe("AdminPanel — Ações de aprovação, recusa e desativação", () => 
 
   it("aprova Usuário pendente e atualiza o status visivelmente para Ativo", async () => {
     const user = userEvent.setup();
-    const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
-      const url = String(input);
-      if (url === "/api/auth/me") {
-        return jsonResponse(SAMPLE_ADMIN);
-      }
-      if (url === "/api/admin/users") {
-        return jsonResponse({ users: SAMPLE_USERS, total: SAMPLE_USERS.length });
-      }
+    const fetchMock = mockAdminFetch((url, init) => {
       if (url === "/api/admin/users/2/approve" && init?.method === "POST") {
-        return jsonResponse({
-          ...SAMPLE_USERS[1],
-          status: "active",
-        });
+        return jsonResponse({ ...SAMPLE_USERS[1], status: "active" });
       }
-      throw new Error(`Chamada inesperada: ${url}`);
     });
 
     render(<AdminPanel />);
@@ -192,21 +191,10 @@ describe("AdminPanel — Ações de aprovação, recusa e desativação", () => 
 
   it("recusa Usuário pendente e atualiza o status visivelmente para Recusado", async () => {
     const user = userEvent.setup();
-    const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
-      const url = String(input);
-      if (url === "/api/auth/me") {
-        return jsonResponse(SAMPLE_ADMIN);
-      }
-      if (url === "/api/admin/users") {
-        return jsonResponse({ users: SAMPLE_USERS, total: SAMPLE_USERS.length });
-      }
+    const fetchMock = mockAdminFetch((url, init) => {
       if (url === "/api/admin/users/2/reject" && init?.method === "POST") {
-        return jsonResponse({
-          ...SAMPLE_USERS[1],
-          status: "rejected",
-        });
+        return jsonResponse({ ...SAMPLE_USERS[1], status: "rejected" });
       }
-      throw new Error(`Chamada inesperada: ${url}`);
     });
 
     render(<AdminPanel />);
@@ -226,21 +214,10 @@ describe("AdminPanel — Ações de aprovação, recusa e desativação", () => 
 
   it("desativa Usuário ativo e atualiza o status visivelmente para Desativado", async () => {
     const user = userEvent.setup();
-    const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
-      const url = String(input);
-      if (url === "/api/auth/me") {
-        return jsonResponse(SAMPLE_ADMIN);
-      }
-      if (url === "/api/admin/users") {
-        return jsonResponse({ users: SAMPLE_USERS, total: SAMPLE_USERS.length });
-      }
+    const fetchMock = mockAdminFetch((url, init) => {
       if (url === "/api/admin/users/3/disable" && init?.method === "POST") {
-        return jsonResponse({
-          ...SAMPLE_USERS[2],
-          status: "disabled",
-        });
+        return jsonResponse({ ...SAMPLE_USERS[2], status: "disabled" });
       }
-      throw new Error(`Chamada inesperada: ${url}`);
     });
 
     render(<AdminPanel />);
@@ -260,21 +237,13 @@ describe("AdminPanel — Ações de aprovação, recusa e desativação", () => 
 
   it("exibe erro claro quando a API recusa a transição de status", async () => {
     const user = userEvent.setup();
-    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
-      const url = String(input);
-      if (url === "/api/auth/me") {
-        return jsonResponse(SAMPLE_ADMIN);
-      }
-      if (url === "/api/admin/users") {
-        return jsonResponse({ users: SAMPLE_USERS, total: SAMPLE_USERS.length });
-      }
+    mockAdminFetch((url, init) => {
       if (url === "/api/admin/users/2/approve" && init?.method === "POST") {
         return jsonResponse(
           { detail: "Apenas Usuários com status pendente podem ser aprovados." },
           409,
         );
       }
-      throw new Error(`Chamada inesperada: ${url}`);
     });
 
     render(<AdminPanel />);

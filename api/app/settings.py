@@ -1,6 +1,7 @@
 """
 settings.py – Configurações carregadas das variáveis de ambiente.
 """
+from dataclasses import dataclass
 import os
 
 from dotenv import load_dotenv
@@ -56,24 +57,30 @@ SMTP_PASS: str = os.getenv("SCRAPY_MAIL_PASS", "")
 SMTP_FROM: str = os.getenv("SCRAPY_MAIL_FROM", os.getenv("SCRAPY_MAIL_USER", ""))
 
 
-def get_smtp_host() -> str:
-    return os.getenv("SCRAPY_MAIL_HOST", "smtp.gmail.com").strip()
+@dataclass(frozen=True)
+class SmtpConfig:
+    """Configuração de conexão e autenticação SMTP."""
+    host: str
+    port: int
+    user: str
+    password: str
+    sender: str
+
+    @property
+    def is_configured(self) -> bool:
+        return bool(self.user and self.password)
 
 
-def get_smtp_port() -> int:
-    return int(os.getenv("SCRAPY_MAIL_PORT", "587"))
-
-
-def get_smtp_user() -> str:
-    return os.getenv("SCRAPY_MAIL_USER", "").strip()
-
-
-def get_smtp_pass() -> str:
-    return os.getenv("SCRAPY_MAIL_PASS", "")
-
-
-def get_smtp_from() -> str:
-    return os.getenv("SCRAPY_MAIL_FROM", os.getenv("SCRAPY_MAIL_USER", "")).strip()
+def get_smtp_config() -> SmtpConfig:
+    user = os.getenv("SCRAPY_MAIL_USER", "").strip()
+    sender = os.getenv("SCRAPY_MAIL_FROM", user).strip() or user
+    return SmtpConfig(
+        host=os.getenv("SCRAPY_MAIL_HOST", "smtp.gmail.com").strip(),
+        port=int(os.getenv("SCRAPY_MAIL_PORT", "587")),
+        user=user,
+        password=os.getenv("SCRAPY_MAIL_PASS", ""),
+        sender=sender,
+    )
 
 # ── App ────────────────────────────────────────────────────────────
 APP_BASE_URL: str = os.getenv("API_BASE_URL", "http://localhost:8000")
