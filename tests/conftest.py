@@ -44,6 +44,43 @@ def issue_reset_token_via_api(client: TestClient, email: str) -> str:
     return match.group(1)
 
 
+def login_as(
+    client: TestClient,
+    fake_db: "FakeUsersDB",
+    *,
+    email: str,
+    role: str = "user",
+    status: str = "approved",
+    password: str = "senha-segura-123",
+) -> dict[str, Any]:
+    """Garante a existência do Usuário no FakeUsersDB e autentica via POST /api/auth/login."""
+    from api.app.auth import hash_password
+
+    user = fake_db.by_email.get(email)
+    if user is None:
+        user = fake_db.add_user(
+            email=email,
+            password_hash=hash_password(password),
+            role=role,
+            status=status,
+        )
+    resp = client.post("/api/auth/login", json={"email": email, "password": password})
+    assert resp.status_code == 200
+    return user
+
+
+def _interest_row(interest: dict[str, Any]) -> tuple[Any, ...]:
+    return (
+        interest["id"],
+        interest["title"],
+        interest["description"],
+        list(interest["triage_terms"]),
+        interest["status"],
+        interest["created_at"],
+        interest["updated_at"],
+    )
+
+
 class FakeUsersCursor:
     """Cursor em memória que executa as operações SQL da tabela `users`."""
 
@@ -281,18 +318,7 @@ class FakeUsersCursor:
                 key=lambda i: i["id"],
                 reverse=True,
             )
-            self._result = [
-                (
-                    i["id"],
-                    i["title"],
-                    i["description"],
-                    list(i["triage_terms"]),
-                    i["status"],
-                    i["created_at"],
-                    i["updated_at"],
-                )
-                for i in matching
-            ]
+            self._result = [_interest_row(i) for i in matching]
             return
 
         if sql_upper.startswith(
@@ -306,17 +332,7 @@ class FakeUsersCursor:
                 triage_terms=list(triage_terms),
                 status="active",
             )
-            self._result = [
-                (
-                    interest["id"],
-                    interest["title"],
-                    interest["description"],
-                    list(interest["triage_terms"]),
-                    interest["status"],
-                    interest["created_at"],
-                    interest["updated_at"],
-                )
-            ]
+            self._result = [_interest_row(interest)]
             return
 
         if sql_upper.startswith(
@@ -325,17 +341,7 @@ class FakeUsersCursor:
             interest_id, user_id = params
             interest = self._store.interests.get(interest_id)
             if interest and interest["user_id"] == user_id:
-                self._result = [
-                    (
-                        interest["id"],
-                        interest["title"],
-                        interest["description"],
-                        list(interest["triage_terms"]),
-                        interest["status"],
-                        interest["created_at"],
-                        interest["updated_at"],
-                    )
-                ]
+                self._result = [_interest_row(interest)]
             return
 
         if sql_upper.startswith(
@@ -348,17 +354,7 @@ class FakeUsersCursor:
                 interest["description"] = description
                 interest["triage_terms"] = list(triage_terms)
                 interest["updated_at"] = self._store._next_updated_at(interest["updated_at"])
-                self._result = [
-                    (
-                        interest["id"],
-                        interest["title"],
-                        interest["description"],
-                        list(interest["triage_terms"]),
-                        interest["status"],
-                        interest["created_at"],
-                        interest["updated_at"],
-                    )
-                ]
+                self._result = [_interest_row(interest)]
             return
 
         if sql_upper.startswith(
@@ -369,17 +365,7 @@ class FakeUsersCursor:
             if interest and interest["user_id"] == user_id and interest["status"] == expected_status:
                 interest["status"] = new_status
                 interest["updated_at"] = self._store._next_updated_at(interest["updated_at"])
-                self._result = [
-                    (
-                        interest["id"],
-                        interest["title"],
-                        interest["description"],
-                        list(interest["triage_terms"]),
-                        interest["status"],
-                        interest["created_at"],
-                        interest["updated_at"],
-                    )
-                ]
+                self._result = [_interest_row(interest)]
             return
 
         if sql_upper.startswith("SELECT ID FROM INTERESTS WHERE ID = %S AND USER_ID = %S"):

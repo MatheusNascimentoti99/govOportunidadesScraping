@@ -1,20 +1,24 @@
 "use client";
 
-import { useEffect, useState, type FormEvent } from "react";
+import { useEffect, useState } from "react";
 import { ApiError } from "@/lib/auth-api";
 import {
   createInterest,
   deleteInterest,
   fetchInterests,
-  parseTriageTermsInput,
   pauseInterest,
   reactivateInterest,
   updateInterest,
   type Interest,
+  type InterestPayload,
   type InterestStatus,
 } from "@/lib/interests-api";
+import { InterestForm } from "./InterestForm";
 
 type InterestStatusAction = "pause" | "reactivate";
+type FormMode = { mode: "closed" } | { mode: "create" } | { mode: "edit"; interest: Interest };
+
+const DEFAULT_COMM_ERROR = "Erro de comunicação com o servidor. Tente novamente.";
 
 const INTEREST_STATUS_META: Record<InterestStatus, { label: string; className: string }> = {
   active: { label: "Ativo", className: "status-badge status-approved" },
@@ -38,17 +42,17 @@ const STATUS_ACTION_CONFIG: Record<
   },
 };
 
+function getErrorMessage(err: unknown, fallback = DEFAULT_COMM_ERROR): string {
+  return err instanceof ApiError ? err.message : fallback;
+}
+
 export function InterestsPanel() {
   const [interests, setInterests] = useState<Interest[]>([]);
   const [loading, setLoading] = useState<boolean>(true);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [feedbackMessage, setFeedbackMessage] = useState<string | null>(null);
 
-  const [formOpen, setFormOpen] = useState<boolean>(false);
-  const [editingInterestId, setEditingInterestId] = useState<number | null>(null);
-  const [title, setTitle] = useState<string>("");
-  const [description, setDescription] = useState<string>("");
-  const [triageTermsInput, setTriageTermsInput] = useState<string>("");
+  const [formState, setFormState] = useState<FormMode>({ mode: "closed" });
   const [saving, setSaving] = useState<boolean>(false);
   const [busyInterestId, setBusyInterestId] = useState<number | null>(null);
   const [confirmDeleteId, setConfirmDeleteId] = useState<number | null>(null);
@@ -63,9 +67,7 @@ export function InterestsPanel() {
       })
       .catch((err) => {
         if (active) {
-          setErrorMessage(
-            err instanceof ApiError ? err.message : "Não foi possível carregar seus Interesses.",
-          );
+          setErrorMessage(getErrorMessage(err, "Não foi possível carregar seus Interesses."));
         }
       })
       .finally(() => {
@@ -82,52 +84,28 @@ export function InterestsPanel() {
   function openCreateForm() {
     setErrorMessage(null);
     setFeedbackMessage(null);
-    setEditingInterestId(null);
-    setTitle("");
-    setDescription("");
-    setTriageTermsInput("");
-    setFormOpen(true);
+    setConfirmDeleteId(null);
+    setFormState({ mode: "create" });
   }
 
   function openEditForm(item: Interest) {
     setErrorMessage(null);
     setFeedbackMessage(null);
-    setEditingInterestId(item.id);
-    setTitle(item.title);
-    setDescription(item.description);
-    setTriageTermsInput(item.triage_terms.join(", "));
-    setFormOpen(true);
+    setConfirmDeleteId(null);
+    setFormState({ mode: "edit", interest: item });
   }
 
   function closeForm() {
-    setFormOpen(false);
-    setEditingInterestId(null);
-    setTitle("");
-    setDescription("");
-    setTriageTermsInput("");
+    setFormState({ mode: "closed" });
   }
 
-  async function handleSubmit(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    const trimmedTitle = title.trim();
-    const trimmedDescription = description.trim();
-    if (!trimmedTitle || !trimmedDescription) {
-      setErrorMessage("Informe título e descrição para o Interesse.");
-      return;
-    }
-
-    const payload = {
-      title: trimmedTitle,
-      description: trimmedDescription,
-      triage_terms: parseTriageTermsInput(triageTermsInput),
-    };
-
+  async function handleFormSubmit(payload: InterestPayload) {
     setErrorMessage(null);
     setFeedbackMessage(null);
     setSaving(true);
     try {
-      if (editingInterestId !== null) {
-        const updated = await updateInterest(editingInterestId, payload);
+      if (formState.mode === "edit") {
+        const updated = await updateInterest(formState.interest.id, payload);
         setInterests((prev) => prev.map((item) => (item.id === updated.id ? updated : item)));
         setFeedbackMessage(`Interesse "${updated.title}" atualizado com sucesso.`);
       } else {
@@ -137,11 +115,7 @@ export function InterestsPanel() {
       }
       closeForm();
     } catch (err) {
-      setErrorMessage(
-        err instanceof ApiError
-          ? err.message
-          : "Erro de comunicação com o servidor. Tente novamente.",
-      );
+      setErrorMessage(getErrorMessage(err));
     } finally {
       setSaving(false);
     }
@@ -158,11 +132,7 @@ export function InterestsPanel() {
       setInterests((prev) => prev.map((entry) => (entry.id === updated.id ? updated : entry)));
       setFeedbackMessage(config.successMessage(updated.title));
     } catch (err) {
-      setErrorMessage(
-        err instanceof ApiError
-          ? err.message
-          : "Erro de comunicação com o servidor. Tente novamente.",
-      );
+      setErrorMessage(getErrorMessage(err));
     } finally {
       setBusyInterestId(null);
     }
@@ -175,21 +145,19 @@ export function InterestsPanel() {
     try {
       await deleteInterest(item.id);
       setInterests((prev) => prev.filter((entry) => entry.id !== item.id));
-      if (editingInterestId === item.id) {
+      if (formState.mode === "edit" && formState.interest.id === item.id) {
         closeForm();
       }
       setConfirmDeleteId(null);
       setFeedbackMessage(`Interesse "${item.title}" excluído com sucesso.`);
     } catch (err) {
-      setErrorMessage(
-        err instanceof ApiError
-          ? err.message
-          : "Erro de comunicação com o servidor. Tente novamente.",
-      );
+      setErrorMessage(getErrorMessage(err));
     } finally {
       setBusyInterestId(null);
     }
   }
+
+  const formOpen = formState.mode !== "closed";
 
   return (
     <section className="card" aria-label="Gestão de Interesses">
@@ -221,72 +189,14 @@ export function InterestsPanel() {
       )}
 
       {formOpen && (
-        <form className="form interest-form" onSubmit={handleSubmit} aria-label="Formulário de Interesse">
-          <h3 className="form-title">
-            {editingInterestId !== null ? "Editar Interesse" : "Novo Interesse"}
-          </h3>
-
-          <div className="field">
-            <label htmlFor="interest-title">Título</label>
-            <input
-              id="interest-title"
-              name="title"
-              type="text"
-              maxLength={120}
-              required
-              value={title}
-              onChange={(e) => setTitle(e.target.value)}
-              placeholder="Ex.: Inteligência Artificial no Setor Público"
-            />
-          </div>
-
-          <div className="field">
-            <label htmlFor="interest-description">Descrição do critério de relevância</label>
-            <textarea
-              id="interest-description"
-              name="description"
-              rows={4}
-              maxLength={4000}
-              required
-              value={description}
-              onChange={(e) => setDescription(e.target.value)}
-              placeholder="Descreva em linguagem natural que tipo de Edital você considera relevante."
-            />
-          </div>
-
-          <div className="field">
-            <label htmlFor="interest-triage-terms">Termos de triagem (opcional)</label>
-            <input
-              id="interest-triage-terms"
-              name="triageTerms"
-              type="text"
-              value={triageTermsInput}
-              onChange={(e) => setTriageTermsInput(e.target.value)}
-              placeholder="Ex.: ciência de dados, inteligência artificial, python"
-            />
-            <span className="field-hint">
-              Opcional. Separe múltiplos termos por vírgula ou deixe em branco.
-            </span>
-          </div>
-
-          <div className="row-actions">
-            <button type="submit" className="btn btn-primary" disabled={saving}>
-              {saving
-                ? "Salvando..."
-                : editingInterestId !== null
-                  ? "Salvar alterações"
-                  : "Criar interesse"}
-            </button>
-            <button
-              type="button"
-              className="btn btn-secondary"
-              disabled={saving}
-              onClick={closeForm}
-            >
-              Cancelar
-            </button>
-          </div>
-        </form>
+        <InterestForm
+          key={formState.mode === "edit" ? `edit-${formState.interest.id}` : "create"}
+          initialInterest={formState.mode === "edit" ? formState.interest : null}
+          saving={saving}
+          onSubmit={handleFormSubmit}
+          onValidationError={setErrorMessage}
+          onCancel={closeForm}
+        />
       )}
 
       {loading ? (
@@ -299,7 +209,7 @@ export function InterestsPanel() {
         <div className="interests-list">
           {interests.map((item) => {
             const meta = INTEREST_STATUS_META[item.status];
-            const isBusy = busyInterestId === item.id;
+            const isBusy = saving || busyInterestId === item.id;
             const nextStatusAction: InterestStatusAction =
               item.status === "active" ? "pause" : "reactivate";
             return (

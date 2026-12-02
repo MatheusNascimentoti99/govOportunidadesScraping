@@ -186,6 +186,10 @@ class AdminUsersListResponse(BaseModel):
 # Gestão de Interesses do Usuário
 # ─────────────────────────────────────────────────────────────────────────────
 
+MAX_TRIAGE_TERMS = 50
+MAX_TRIAGE_TERM_LENGTH = 100
+
+
 class _InterestPayloadBase(BaseModel):
     """Base compartilhada para criação e edição de um Interesse."""
     title: str = Field(
@@ -224,6 +228,13 @@ class _InterestPayloadBase(BaseModel):
             raise ValueError("A descrição do Interesse é obrigatória.")
         return trimmed
 
+    @field_validator("triage_terms", mode="before")
+    @classmethod
+    def coerce_none_triage_terms(cls, value: object) -> object:
+        if value is None:
+            return []
+        return value
+
     @field_validator("triage_terms")
     @classmethod
     def normalize_triage_terms(cls, values: List[str]) -> List[str]:
@@ -233,11 +244,19 @@ class _InterestPayloadBase(BaseModel):
             term = raw.strip()
             if not term:
                 continue
+            if len(term) > MAX_TRIAGE_TERM_LENGTH:
+                raise ValueError(
+                    f"Cada termo de triagem deve ter no máximo {MAX_TRIAGE_TERM_LENGTH} caracteres."
+                )
             key = term.casefold()
             if key in seen:
                 continue
             seen.add(key)
             normalized.append(term)
+        if len(normalized) > MAX_TRIAGE_TERMS:
+            raise ValueError(
+                f"Informe no máximo {MAX_TRIAGE_TERMS} termos de triagem."
+            )
         return normalized
 
 

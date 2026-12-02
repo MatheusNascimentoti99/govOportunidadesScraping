@@ -7,32 +7,11 @@ sobrescrito por `FakeUsersDB`: CRUD completo, pausa/reativação, atualização 
 """
 from __future__ import annotations
 
+from unittest.mock import patch
+
 from fastapi.testclient import TestClient
 
-from api.app.auth import hash_password
-from tests.conftest import FakeUsersDB
-
-
-def _login_as(
-    client: TestClient,
-    fake_db: FakeUsersDB,
-    *,
-    email: str,
-    role: str = "user",
-    status: str = "approved",
-    password: str = "senha-segura-123",
-) -> dict:
-    user = fake_db.by_email.get(email)
-    if user is None:
-        user = fake_db.add_user(
-            email=email,
-            password_hash=hash_password(password),
-            role=role,
-            status=status,
-        )
-    resp = client.post("/api/auth/login", json={"email": email, "password": password})
-    assert resp.status_code == 200
-    return user
+from tests.conftest import FakeUsersDB, login_as
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -57,7 +36,7 @@ def test_user_creates_interest_with_and_without_triage_terms_and_lists_them(
     client: TestClient,
     fake_db: FakeUsersDB,
 ):
-    _login_as(client, fake_db, email="pesquisadora@gov.br")
+    login_as(client, fake_db, email="pesquisadora@gov.br")
 
     empty_resp = client.get("/api/interests")
     assert empty_resp.status_code == 200
@@ -107,7 +86,7 @@ def test_create_interest_rejects_blank_title_or_description(
     client: TestClient,
     fake_db: FakeUsersDB,
 ):
-    _login_as(client, fake_db, email="pesquisadora@gov.br")
+    login_as(client, fake_db, email="pesquisadora@gov.br")
 
     blank_title = client.post(
         "/api/interests",
@@ -121,6 +100,37 @@ def test_create_interest_rejects_blank_title_or_description(
     )
     assert blank_desc.status_code == 422
 
+    null_terms = client.post(
+        "/api/interests",
+        json={
+            "title": "Termos Nulos",
+            "description": "Aceita triage_terms explícito como null.",
+            "triage_terms": None,
+        },
+    )
+    assert null_terms.status_code == 201
+    assert null_terms.json()["triage_terms"] == []
+
+    too_many_terms = client.post(
+        "/api/interests",
+        json={
+            "title": "Muitos Termos",
+            "description": "Excede limite de termos.",
+            "triage_terms": [f"termo-{i}" for i in range(51)],
+        },
+    )
+    assert too_many_terms.status_code == 422
+
+    too_long_term = client.post(
+        "/api/interests",
+        json={
+            "title": "Termo Longo",
+            "description": "Excede limite por termo.",
+            "triage_terms": ["x" * 101],
+        },
+    )
+    assert too_long_term.status_code == 422
+
 
 # ─────────────────────────────────────────────────────────────────────────────
 # Slice 2: Visualização individual e edição de Interesse com updated_at
@@ -130,7 +140,7 @@ def test_user_can_view_and_edit_own_interest_and_advances_updated_at(
     client: TestClient,
     fake_db: FakeUsersDB,
 ):
-    _login_as(client, fake_db, email="pesquisadora@gov.br")
+    login_as(client, fake_db, email="pesquisadora@gov.br")
 
     created = client.post(
         "/api/interests",
@@ -173,7 +183,7 @@ def test_view_and_edit_nonexistent_interest_returns_404(
     client: TestClient,
     fake_db: FakeUsersDB,
 ):
-    _login_as(client, fake_db, email="pesquisadora@gov.br")
+    login_as(client, fake_db, email="pesquisadora@gov.br")
 
     assert client.get("/api/interests/9999").status_code == 404
     assert (
@@ -193,7 +203,7 @@ def test_user_can_pause_and_reactivate_interest_preserving_data_and_advancing_up
     client: TestClient,
     fake_db: FakeUsersDB,
 ):
-    _login_as(client, fake_db, email="pesquisadora@gov.br")
+    login_as(client, fake_db, email="pesquisadora@gov.br")
 
     created = client.post(
         "/api/interests",
@@ -237,7 +247,7 @@ def test_pause_and_reactivate_nonexistent_interest_return_404(
     client: TestClient,
     fake_db: FakeUsersDB,
 ):
-    _login_as(client, fake_db, email="pesquisadora@gov.br")
+    login_as(client, fake_db, email="pesquisadora@gov.br")
 
     assert client.post("/api/interests/9999/pause").status_code == 404
     assert client.post("/api/interests/9999/reactivate").status_code == 404
@@ -251,7 +261,7 @@ def test_user_can_permanently_delete_own_interest(
     client: TestClient,
     fake_db: FakeUsersDB,
 ):
-    _login_as(client, fake_db, email="pesquisadora@gov.br")
+    login_as(client, fake_db, email="pesquisadora@gov.br")
 
     created = client.post(
         "/api/interests",
@@ -280,7 +290,7 @@ def test_user_cannot_view_edit_pause_reactivate_or_delete_another_users_interest
     fake_db: FakeUsersDB,
 ):
     # Usuário A cria um Interesse
-    _login_as(client, fake_db, email="ana@gov.br")
+    login_as(client, fake_db, email="ana@gov.br")
     ana_interest = client.post(
         "/api/interests",
         json={
@@ -292,7 +302,7 @@ def test_user_cannot_view_edit_pause_reactivate_or_delete_another_users_interest
 
     # Usuário B faz login e não vê o Interesse de A, nem consegue acessá-lo ou alterá-lo
     client.cookies.clear()
-    _login_as(client, fake_db, email="bruno@gov.br")
+    login_as(client, fake_db, email="bruno@gov.br")
 
     assert client.get("/api/interests").json() == {"interests": [], "total": 0}
     assert client.get(f"/api/interests/{ana_interest['id']}").status_code == 404
@@ -309,14 +319,14 @@ def test_user_cannot_view_edit_pause_reactivate_or_delete_another_users_interest
 
     # Mesmo um Admin não consegue acessar ou modificar Interesses de outro Usuário nesta rota
     client.cookies.clear()
-    _login_as(client, fake_db, email="admin@gov.br", role="admin")
+    login_as(client, fake_db, email="admin@gov.br", role="admin")
     assert client.get("/api/interests").json() == {"interests": [], "total": 0}
     assert client.get(f"/api/interests/{ana_interest['id']}").status_code == 404
     assert client.delete(f"/api/interests/{ana_interest['id']}").status_code == 404
 
     # Dados do Usuário A permanecem intactos
     client.cookies.clear()
-    _login_as(client, fake_db, email="ana@gov.br")
+    login_as(client, fake_db, email="ana@gov.br")
     fetched = client.get(f"/api/interests/{ana_interest['id']}")
     assert fetched.status_code == 200
     assert fetched.json() == ana_interest
@@ -326,7 +336,10 @@ def test_all_interest_endpoints_reject_unauthenticated_and_revoked_sessions(
     client: TestClient,
     fake_db: FakeUsersDB,
 ):
-    _login_as(client, fake_db, email="ana@gov.br")
+    ana = login_as(client, fake_db, email="ana@gov.br")
+    ana_cookie = client.cookies.get("access_token")
+    assert ana_cookie is not None
+
     created = client.post(
         "/api/interests",
         json={"title": "Educação", "description": "Editais de políticas educacionais."},
@@ -354,6 +367,19 @@ def test_all_interest_endpoints_reject_unauthenticated_and_revoked_sessions(
     )
     assert client.post(f"/api/interests/{interest_id}/pause").status_code == 401
     assert client.post(f"/api/interests/{interest_id}/reactivate").status_code == 401
+    assert client.delete(f"/api/interests/{interest_id}").status_code == 401
+
+    # Quando Admin recusa o Usuário, um cookie JWT emitido anteriormente é rejeitado com 401
+    login_as(client, fake_db, email="admin@gov.br", role="admin")
+    with patch("smtplib.SMTP"):
+        reject_resp = client.post(f"/api/admin/users/{ana['id']}/reject")
+    assert reject_resp.status_code == 200
+
+    client.cookies.clear()
+    client.cookies.set("access_token", ana_cookie)
+    assert client.get("/api/interests").status_code == 401
+    assert client.get(f"/api/interests/{interest_id}").status_code == 401
+    assert client.post(f"/api/interests/{interest_id}/pause").status_code == 401
     assert client.delete(f"/api/interests/{interest_id}").status_code == 401
 
 
