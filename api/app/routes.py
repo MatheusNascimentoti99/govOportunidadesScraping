@@ -6,9 +6,10 @@ from __future__ import annotations
 import secrets
 from datetime import datetime, timezone
 
-from fastapi import APIRouter, BackgroundTasks, Depends, Header, HTTPException, status
+from fastapi import APIRouter, Depends, Header, HTTPException, status
 
-from .email_service import send_consolidated_notification_email
+from .edital_summary_service import summarize_edital_with_openrouter
+from .email_service import EmailDeliveryError, send_consolidated_notification_email
 from .models import get_db
 from .schemas import (
     ErrorResponse,
@@ -16,7 +17,7 @@ from .schemas import (
     NotificationSendRequest,
     NotificationSendResponse,
 )
-from .settings import get_api_secret_key
+from .settings import get_api_secret_key, get_smtp_config
 
 router = APIRouter()
 
@@ -61,7 +62,7 @@ def verify_api_key(
     description=(
         "Recebe os Interesses aprovados de um Usuário para um Edital, valida que o Usuário "
         "permanece aprovado (`approved`), garante deduplicação única por `(user_id, edital_url)` "
-        "e agenda o envio assíncrono de um único e-mail consolidado."
+        "e envia um único e-mail consolidado com reversão do registro em caso de falha SMTP."
     ),
     responses={
         202: {
@@ -70,17 +71,17 @@ def verify_api_key(
         },
         403: {"description": "API Key inválida.", "model": ErrorResponse},
         422: {"description": "Dados da requisição inválidos."},
-        503: {"description": "Serviço ou banco de dados indisponível.", "model": ErrorResponse},
+        503: {"description": "Serviço SMTP ou banco de dados indisponível.", "model": ErrorResponse},
     },
 )
 def send_notification(
     body: NotificationSendRequest,
-    background_tasks: BackgroundTasks,
     conn=Depends(get_db),
 ):
     """
     Valida que o Usuário permanece aprovado, registra deduplicação única por
-    `(user_id, edital_url)` e agenda o envio consolidado por e-mail.
+    `(user_id, edital_url)` e envia o e-mail consolidado (desfazendo o registro
+    em caso de falha SMTP para permitir retentativa segura).
     """
     with conn.cursor() as cur:
         cur.execute(
@@ -101,6 +102,12 @@ def send_notification(
 
         recipient_email: str = user_row[1]
 
+        if not get_smtp_config().is_configured:
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="Credenciais SMTP não configuradas no servidor.",
+            )
+
         cur.execute(
             """
             INSERT INTO notifications (user_id, edital_url)
@@ -117,19 +124,35 @@ def send_notification(
                 "status": "already_sent",
                 "message": "Notificação já enviada anteriormente.",
             }
+        notification_id: int = inserted[0]
 
-    background_tasks.add_task(
-        send_consolidated_notification_email,
-        email=recipient_email,
-        edital_url=body.edital_url,
-        approved_interests=[item.model_dump() for item in body.approved_interests],
-        summary=body.summary,
-        text=body.text,
-    )
+    final_summary = body.summary.strip()
+    if not final_summary and body.text.strip():
+        final_summary = summarize_edital_with_openrouter(body.text)
+
+    try:
+        send_consolidated_notification_email(
+            email=recipient_email,
+            edital_url=body.edital_url,
+            approved_interests=body.approved_interests,
+            summary=final_summary,
+            text=body.text,
+        )
+    except EmailDeliveryError as exc:
+        with conn.cursor() as cur:
+            cur.execute(
+                "DELETE FROM notifications WHERE id = %s",
+                (notification_id,),
+            )
+            conn.commit()
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Falha ao enviar notificação por e-mail no momento.",
+        ) from exc
 
     return {
         "status": "queued",
-        "message": "Notificação enfileirada para envio assíncrono.",
+        "message": "Notificação consolidada enviada com sucesso.",
     }
 
 

@@ -6,6 +6,7 @@ externas (`smtplib.SMTP` e `requests.post` para OpenRouter).
 """
 from __future__ import annotations
 
+import smtplib
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -390,4 +391,60 @@ def test_send_notification_falls_back_to_text_excerpt_when_openrouter_fails_or_u
     or_mock.assert_not_called()
     _, _, _, no_key_body = decode_sent_email(smtp_no_key_mock)
     assert "Texto de fallback sem chave OpenRouter." in no_key_body
+
+
+def test_send_notification_rolls_back_dedup_when_smtp_fails_or_unconfigured_allowing_retry(
+    client: TestClient,
+    fake_db: FakeUsersDB,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    user = fake_db.add_user(
+        email="retry@gov.br",
+        password_hash=hash_password("senha-segura-123"),
+        role="user",
+        status="approved",
+    )
+    payload = _notification_payload(
+        user_id=user["id"],
+        edital_url="https://oportunidades.sigepe.gov.br/edital/smtp-retry",
+        summary="Resumo pronto do edital.",
+    )
+
+    # SMTP não configurado -> 503 sem gravar em notifications
+    monkeypatch.setenv("SCRAPY_MAIL_USER", "")
+    monkeypatch.setenv("SCRAPY_MAIL_PASS", "")
+    no_smtp_resp = client.post(
+        "/api/internal/notifications/send",
+        headers=INTERNAL_HEADERS,
+        json=payload,
+    )
+    assert no_smtp_resp.status_code == 503
+    assert fake_db.notifications == []
+
+    # SMTP configurado mas falha ao enviar -> 503 e desfaz registro em notifications
+    monkeypatch.setenv("SCRAPY_MAIL_USER", "noreply@govoportunidades.test")
+    monkeypatch.setenv("SCRAPY_MAIL_PASS", "smtp-secret-pass")
+    with patch("smtplib.SMTP", side_effect=smtplib.SMTPException("SMTP indisponível")):
+        fail_resp = client.post(
+            "/api/internal/notifications/send",
+            headers=INTERNAL_HEADERS,
+            json=payload,
+        )
+    assert fail_resp.status_code == 503
+    assert fake_db.notifications == []
+
+    # Retentativa posterior com SMTP saudável envia o e-mail e registra deduplicação
+    with patch("smtplib.SMTP") as smtp_ok_mock:
+        retry_resp = client.post(
+            "/api/internal/notifications/send",
+            headers=INTERNAL_HEADERS,
+            json=payload,
+        )
+    assert retry_resp.status_code == 202
+    assert retry_resp.json()["status"] == "queued"
+    assert len(fake_db.notifications) == 1
+    _, recipients, _, body = decode_sent_email(smtp_ok_mock)
+    assert recipients == ["retry@gov.br"]
+    assert "Resumo pronto do edital." in body
+
 

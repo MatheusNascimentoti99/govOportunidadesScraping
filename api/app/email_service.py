@@ -3,22 +3,14 @@ email_service.py – Envio de e-mails transacionais via SMTP (decisão de cadast
 """
 from __future__ import annotations
 
-import json
 import logging
 import smtplib
 from email.mime.text import MIMEText
-from typing import Any, Literal, Sequence
+from typing import Literal, Sequence
 from urllib.parse import quote
 
-import requests
-
-from .settings import (
-    get_frontend_url,
-    get_openrouter_api_key,
-    get_openrouter_max_text_length,
-    get_openrouter_model,
-    get_smtp_config,
-)
+from .schemas import ApprovedInterestNotificationItem
+from .settings import get_frontend_url, get_smtp_config
 
 logger = logging.getLogger("uvicorn.error")
 
@@ -141,79 +133,28 @@ def send_password_changed_email(email: str) -> None:
         )
 
 
-def summarize_edital_with_openrouter(text: str) -> str:
-    """Gera resumo executivo do texto do Edital via OpenRouter."""
-    api_key = get_openrouter_api_key()
-    if not api_key or not text.strip():
-        logger.warning("API Key da OpenRouter não configurada ou texto vazio. Resumo não gerado.")
-        return ""
-
-    truncated_text = text[: get_openrouter_max_text_length()]
-    headers = {
-        "Authorization": f"Bearer {api_key}",
-        "Content-Type": "application/json",
-        "HTTP-Referer": "https://github.com/MatheusNascimentoti99/govOportunidadesScraping",
-        "X-Title": "GovOportunidades API",
-    }
-    payload = {
-        "model": get_openrouter_model(),
-        "messages": [
-            {
-                "role": "system",
-                "content": (
-                    "Você é um assistente especializado em resumo de textos de oportunidades e editais "
-                    "do governo brasileiro. Resuma o texto do edital de forma "
-                    "clara e objetiva em português, destacando: objeto da "
-                    "oportunidade, órgão responsável, local, prazos/datas principais "
-                    "e requisitos básicos. Máximo 300 palavras. "
-                    "O texto deve ser formatado de forma limpa para leitura em e-mail."
-                ),
-            },
-            {
-                "role": "user",
-                "content": f"Resuma o seguinte edital:\n\n{truncated_text}",
-            },
-        ],
-    }
-    try:
-        resp = requests.post(
-            "https://openrouter.ai/api/v1/chat/completions",
-            headers=headers,
-            data=json.dumps(payload),
-            timeout=45,
-        )
-        resp.raise_for_status()
-        data = resp.json()
-        return str(data["choices"][0]["message"]["content"]).strip()
-    except Exception as exc:
-        logger.error("Erro ao gerar resumo via OpenRouter: %s", exc)
-        return ""
-
-
 def send_consolidated_notification_email(
     *,
     email: str,
     edital_url: str,
-    approved_interests: Sequence[dict[str, Any]],
+    approved_interests: Sequence[ApprovedInterestNotificationItem],
     summary: str = "",
     text: str = "",
 ) -> None:
     """
     Envia um único e-mail consolidado por (Usuário, Edital) com link, resumo,
     Interesses aprovados com justificativa e link para o painel web.
+    Levanta `EmailDeliveryError` quando SMTP não está configurado ou falha no envio.
     """
     smtp = get_smtp_config()
     if not smtp.is_configured:
-        logger.warning(
+        logger.error(
             "Credenciais SMTP não configuradas. Notificação consolidada não enviada para %s.",
             email,
         )
-        return
+        raise EmailDeliveryError("Credenciais SMTP não configuradas.")
 
     final_summary = summary.strip()
-    if not final_summary and text.strip():
-        final_summary = summarize_edital_with_openrouter(text)
-
     if final_summary:
         details = final_summary
     elif text.strip():
@@ -224,11 +165,8 @@ def send_consolidated_notification_email(
     interest_blocks: list[str] = []
     titles: list[str] = []
     for item in approved_interests:
-        title = str(item.get("title", "")).strip() or "Interesse"
-        justification = (
-            str(item.get("justification", "")).strip()
-            or "Aprovado na Avaliação de Relevância."
-        )
+        title = item.title
+        justification = item.justification or "Aprovado na Avaliação de Relevância."
         titles.append(title)
         interest_blocks.append(f"- {title}\n  Justificativa: {justification}")
 
@@ -267,3 +205,4 @@ def send_consolidated_notification_email(
             email,
             exc,
         )
+        raise EmailDeliveryError("Falha ao enviar e-mail consolidado.") from exc

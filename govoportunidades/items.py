@@ -16,3 +16,4 @@ class EditalExtractor(scrapy.Item):
     matched_keywords = scrapy.Field()
     summary = scrapy.Field()
     approved_evaluations = scrapy.Field()
+    existing_approved_evaluations = scrapy.Field()

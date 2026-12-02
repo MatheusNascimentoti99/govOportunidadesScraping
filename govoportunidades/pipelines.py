@@ -333,13 +333,22 @@ class OpenRouterResumePipeline:
         return data["choices"][0]["message"]["content"].strip()
 
 
+def _read_crawler_setting(crawler, key: str, default: str = "") -> str:
+    """Lê configuração do Scrapy com fallback para variável de ambiente."""
+    raw = crawler.settings.get(key)
+    if raw is None or raw == "":
+        raw = os.getenv(key, default)
+    return str(raw).strip()
+
+
 class ConsolidatedNotificationPipeline:
     """
     Pipeline de notificação consolidada por (Usuário, Edital) via API interna.
 
-    Consome `approved_evaluations` produzido pelo `RelevanceEvaluationPipeline`,
-    agrupa os Interesses aprovados por `user_id` e envia exatamente uma requisição
-    `POST /api/internal/notifications/send` por par (Usuário, Edital).
+    Consome `approved_evaluations` e `existing_approved_evaluations` produzidos
+    pelo `RelevanceEvaluationPipeline`, agrupa todos os Interesses aprovados por
+    `user_id` e envia exatamente uma requisição `POST /api/internal/notifications/send`
+    por par (Usuário, Edital).
     """
 
     DEFAULT_MAX_TEXT_LENGTH = 4000
@@ -356,21 +365,14 @@ class ConsolidatedNotificationPipeline:
 
     @classmethod
     def from_crawler(cls, crawler):
-        api_base_url = (
-            crawler.settings.get("API_BASE_URL") or os.getenv("API_BASE_URL", "")
-        ).strip()
-        api_secret_key = (
-            crawler.settings.get("API_SECRET_KEY") or os.getenv("API_SECRET_KEY", "")
-        ).strip()
-        raw_max_length = crawler.settings.get("OPENROUTER_MAX_TEXT_LENGTH")
-        if raw_max_length is None or raw_max_length == "":
-            raw_max_length = os.getenv(
-                "OPENROUTER_MAX_TEXT_LENGTH", str(cls.DEFAULT_MAX_TEXT_LENGTH)
-            )
         return cls(
-            api_base_url=api_base_url,
-            api_secret_key=api_secret_key,
-            max_text_length=int(raw_max_length),
+            api_base_url=_read_crawler_setting(crawler, "API_BASE_URL"),
+            api_secret_key=_read_crawler_setting(crawler, "API_SECRET_KEY"),
+            max_text_length=int(
+                _read_crawler_setting(
+                    crawler, "OPENROUTER_MAX_TEXT_LENGTH", str(cls.DEFAULT_MAX_TEXT_LENGTH)
+                )
+            ),
         )
 
     def open_spider(self, spider):
@@ -385,8 +387,10 @@ class ConsolidatedNotificationPipeline:
             return item
 
         adapter = ItemAdapter(item)
-        approved_evaluations = adapter.get("approved_evaluations") or []
-        if not approved_evaluations:
+        candidates = list(adapter.get("existing_approved_evaluations") or []) + list(
+            adapter.get("approved_evaluations") or []
+        )
+        if not candidates:
             return item
 
         edital_url = (adapter.get("url") or "").strip()
@@ -395,7 +399,7 @@ class ConsolidatedNotificationPipeline:
 
         grouped_by_user: dict[int, list[dict]] = {}
         seen_interests_by_user: dict[int, set[int]] = {}
-        for entry in approved_evaluations:
+        for entry in candidates:
             user_id = entry.get("user_id")
             interest_id = entry.get("interest_id")
             if user_id is None or interest_id is None:
@@ -446,7 +450,7 @@ class ConsolidatedNotificationPipeline:
         summary: str,
         text: str,
         spider,
-    ) -> bool:
+    ) -> None:
         """Despacha uma única notificação consolidada para a API FastAPI."""
         endpoint = f"{self.api_base_url}/api/internal/notifications/send"
         payload = {
@@ -489,7 +493,6 @@ class ConsolidatedNotificationPipeline:
                     user_id,
                     edital_url,
                 )
-            return True
         except Exception as e:
             spider.logger.error(
                 "ConsolidatedNotificationPipeline: falha ao despachar notificação para Usuário %s (%s): %s",
@@ -497,7 +500,6 @@ class ConsolidatedNotificationPipeline:
                 edital_url,
                 e,
             )
-            return False
 
 
 def _normalize_timestamp(value: str | datetime) -> str:
@@ -583,28 +585,18 @@ class RelevanceEvaluationPipeline:
 
     @classmethod
     def from_crawler(cls, crawler):
-        api_base_url = (
-            crawler.settings.get("API_BASE_URL") or os.getenv("API_BASE_URL", "")
-        ).strip()
-        api_secret_key = (
-            crawler.settings.get("API_SECRET_KEY") or os.getenv("API_SECRET_KEY", "")
-        ).strip()
-        openrouter_api_key = (
-            crawler.settings.get("OPENROUTER_API_KEY") or os.getenv("OPENROUTER_API_KEY", "")
-        ).strip()
-        openrouter_model = (
-            crawler.settings.get("OPENROUTER_MODEL")
-            or os.getenv("OPENROUTER_MODEL", cls.DEFAULT_MODEL)
-        ).strip()
-        raw_max_length = crawler.settings.get("OPENROUTER_MAX_TEXT_LENGTH")
-        if raw_max_length is None or raw_max_length == "":
-            raw_max_length = os.getenv("OPENROUTER_MAX_TEXT_LENGTH", str(cls.DEFAULT_MAX_TEXT_LENGTH))
         return cls(
-            api_base_url=api_base_url,
-            api_secret_key=api_secret_key,
-            openrouter_api_key=openrouter_api_key,
-            openrouter_model=openrouter_model,
-            max_text_length=int(raw_max_length),
+            api_base_url=_read_crawler_setting(crawler, "API_BASE_URL"),
+            api_secret_key=_read_crawler_setting(crawler, "API_SECRET_KEY"),
+            openrouter_api_key=_read_crawler_setting(crawler, "OPENROUTER_API_KEY"),
+            openrouter_model=_read_crawler_setting(
+                crawler, "OPENROUTER_MODEL", cls.DEFAULT_MODEL
+            ),
+            max_text_length=int(
+                _read_crawler_setting(
+                    crawler, "OPENROUTER_MAX_TEXT_LENGTH", str(cls.DEFAULT_MAX_TEXT_LENGTH)
+                )
+            ),
         )
 
     # ──────────────────────────────────────────────────────────────────────────
@@ -674,9 +666,11 @@ class RelevanceEvaluationPipeline:
 
         if not self.active_interests:
             adapter["approved_evaluations"] = []
+            adapter["existing_approved_evaluations"] = []
             return item
 
         new_evaluations: list[dict] = []
+        existing_approved_evaluations: list[dict] = []
 
         for interest in self.active_interests:
             interest_id = interest["id"]
@@ -684,8 +678,18 @@ class RelevanceEvaluationPipeline:
             norm_updated_at = _normalize_timestamp(updated_at)
             eval_key = (url, interest_id, norm_updated_at)
 
-            # Reaproveitamento por versão: se já avaliado nesta versão do Interesse, pula completamente
+            # Reaproveitamento por versão: se já avaliado nesta versão do Interesse, pula reavaliação
             if eval_key in self.evaluated_keys:
+                existing_ev = self.existing_evaluations.get(eval_key)
+                if existing_ev and existing_ev.get("decision") == "approved":
+                    existing_approved_evaluations.append(
+                        {
+                            **existing_ev,
+                            "interest_id": interest_id,
+                            "user_id": interest.get("user_id"),
+                            "interest_title": interest.get("title", ""),
+                        }
+                    )
                 continue
 
             matched_terms = self._match_triage_terms(text, interest.get("triage_terms") or [])
@@ -752,6 +756,7 @@ class RelevanceEvaluationPipeline:
                         )
 
         adapter["approved_evaluations"] = approved_evaluations
+        adapter["existing_approved_evaluations"] = existing_approved_evaluations
         return item
 
     # ──────────────────────────────────────────────────────────────────────────

@@ -322,3 +322,105 @@ def test_relevance_pipeline_and_consolidated_notification_pipeline_end_to_end(mo
             "justification": "Envolve modelos de inteligência artificial.",
         },
     ]
+
+
+def test_cross_crawl_consolidation_includes_previously_approved_interest_with_newly_approved_interest(
+    mock_spider,
+):
+    """Se Interesse 10 já foi aprovado em crawl anterior e Interesse 11 é aprovado agora, consolida ambos."""
+    edital_url = "https://oportunidades.sigepe.gov.br/edital/cross-crawl"
+    active_interests_payload = {
+        "interests": [
+            {
+                "id": 10,
+                "user_id": 55,
+                "title": "Ciência de Dados",
+                "description": "Editais de ciência de dados.",
+                "triage_terms": ["dados"],
+                "updated_at": "2026-05-10T10:00:00+00:00",
+                "evaluations": [
+                    {
+                        "edital_url": edital_url,
+                        "stage_1_passed": True,
+                        "decision": "approved",
+                        "justification": "Aprovado no crawl anterior.",
+                        "evaluated_at": "2026-05-10T10:05:00+00:00",
+                    }
+                ],
+            },
+            {
+                "id": 11,
+                "user_id": 55,
+                "title": "Machine Learning",
+                "description": "Editais de IA.",
+                "triage_terms": ["inteligência artificial"],
+                "updated_at": "2026-05-10T10:00:00+00:00",
+                "evaluations": [],
+            },
+        ],
+        "total": 2,
+    }
+
+    relevance_pipeline = RelevanceEvaluationPipeline(
+        api_base_url="https://fake-api.vercel.app",
+        api_secret_key="secret-e2e",
+        openrouter_api_key="or-e2e",
+    )
+    notification_pipeline = ConsolidatedNotificationPipeline(
+        api_base_url="https://fake-api.vercel.app",
+        api_secret_key="secret-e2e",
+    )
+
+    with patch("requests.get", return_value=_mock_http_response(active_interests_payload)):
+        relevance_pipeline.open_spider(mock_spider)
+
+    item = EditalExtractor(
+        url=edital_url,
+        text="Edital para especialistas em dados e inteligência artificial.",
+    )
+    notification_calls: list[dict] = []
+
+    def fake_post(url, headers=None, data=None, timeout=None):
+        if url == RelevanceEvaluationPipeline.OPENROUTER_URL:
+            return _mock_http_response(
+                {
+                    "choices": [
+                        {
+                            "message": {
+                                "content": json.dumps(
+                                    {
+                                        "decision": "approved",
+                                        "justification": "Aprovado no crawl atual.",
+                                    }
+                                )
+                            }
+                        }
+                    ]
+                }
+            )
+        if url == "https://fake-api.vercel.app/api/internal/relevance-evaluations":
+            return _mock_http_response({"saved": 1, "skipped": 0, "total": 1}, 201)
+        if url == "https://fake-api.vercel.app/api/internal/notifications/send":
+            notification_calls.append(json.loads(data))
+            return _mock_http_response({"status": "queued", "message": "Enfileirada."}, 202)
+        raise AssertionError(f"URL inesperada: {url}")
+
+    with patch("requests.post", side_effect=fake_post):
+        evaluated_item = relevance_pipeline.process_item(item, mock_spider)
+        notification_pipeline.process_item(evaluated_item, mock_spider)
+
+    assert len(notification_calls) == 1
+    assert notification_calls[0]["user_id"] == 55
+    assert notification_calls[0]["approved_interests"] == [
+        {
+            "interest_id": 10,
+            "title": "Ciência de Dados",
+            "justification": "Aprovado no crawl anterior.",
+        },
+        {
+            "interest_id": 11,
+            "title": "Machine Learning",
+            "justification": "Aprovado no crawl atual.",
+        },
+    ]
+

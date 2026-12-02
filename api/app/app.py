@@ -58,7 +58,7 @@ tags_metadata = [
     },
     {
         "name": "Interno - Notificações",
-        "description": "Endpoints protegidos por API Key para envio assíncrono de notificações, deduplicação e auditoria.",
+        "description": "Endpoint protegido por API Key para envio consolidado de notificações por e-mail com deduplicação.",
     },
     {
         "name": "Sistema",

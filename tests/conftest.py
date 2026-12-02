@@ -503,6 +503,13 @@ class FakeUsersCursor:
             self._result = [(notif_row["id"],)]
             return
 
+        if sql_upper.startswith("DELETE FROM NOTIFICATIONS WHERE ID = %S"):
+            notif_id = params[0]
+            self._store.notifications = [
+                n for n in self._store.notifications if n["id"] != notif_id
+            ]
+            return
+
         raise NotImplementedError(f"Query não suportada pelo FakeUsersCursor: {sql}")
 
     def fetchone(self) -> tuple[Any, ...] | None:
