@@ -200,17 +200,25 @@ body {
   color: var(--text);
 }
 
-.field input {
+.field input,
+.field textarea {
   width: 100%;
   padding: 0.65rem 0.8rem;
   border: 1px solid var(--border);
   border-radius: 6px;
+  font-family: inherit;
   font-size: 0.95rem;
   color: var(--text);
   background: var(--surface);
 }
 
-.field input:focus {
+.field textarea {
+  resize: vertical;
+  min-height: 5.5rem;
+}
+
+.field input:focus,
+.field textarea:focus {
   outline: 2px solid var(--primary);
   outline-offset: 1px;
   border-color: var(--primary);
@@ -430,4 +438,93 @@ body {
 
 .muted-action {
   color: var(--text-muted);
+  font-size: 0.85rem;
+}
+
+.dashboard-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 1.25rem;
+  margin-top: 1.5rem;
+}
+
+.section-header-row {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 1rem;
+  flex-wrap: wrap;
+  margin-bottom: 1.25rem;
+}
+
+.interest-form {
+  padding: 1.25rem;
+  margin-bottom: 1.5rem;
+  background: var(--surface-subtle);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+}
+
+.form-title {
+  font-size: 1rem;
+  font-weight: 700;
+  color: var(--text);
+}
+
+.interests-list {
+  display: flex;
+  flex-direction: column;
+  gap: 1rem;
+}
+
+.interest-card {
+  padding: 1.15rem 1.25rem;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface-subtle);
+  display: flex;
+  flex-direction: column;
+  gap: 0.65rem;
+}
+
+.interest-card-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  flex-wrap: wrap;
+}
+
+.interest-title {
+  font-size: 1.02rem;
+  font-weight: 700;
+  color: var(--text);
+}
+
+.interest-description {
+  font-size: 0.92rem;
+  color: var(--text);
+  white-space: pre-wrap;
+}
+
+.interest-terms {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+  flex-wrap: wrap;
+}
+
+.term-chip {
+  display: inline-flex;
+  align-items: center;
+  padding: 0.15rem 0.6rem;
+  border-radius: 999px;
+  font-size: 0.78rem;
+  font-weight: 600;
+  background: #e8f0fe;
+  color: var(--primary);
+}
+
+.interest-actions {
+  margin-top: 0.35rem;
 }
