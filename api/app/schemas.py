@@ -1,65 +1,79 @@
 """
 schemas.py – Schemas Pydantic para request/response da API com documentação OpenAPI.
 """
-from typing import List
+from typing import List, Literal
 from pydantic import BaseModel, ConfigDict, EmailStr, Field, field_validator
 
 
+UserRole = Literal["user", "admin"]
+UserStatus = Literal["pending", "active", "rejected", "disabled"]
+
+
 # ─────────────────────────────────────────────────────────────────────────────
-# Inscrição & Desinscrição (Público)
+# Autenticação e Cadastro de Usuário
 # ─────────────────────────────────────────────────────────────────────────────
 
-class SubscribeRequest(BaseModel):
-    """Schema para cadastro ou atualização de assinante."""
+class RegisterRequest(BaseModel):
+    """Schema para solicitação de cadastro de novo Usuário."""
     email: EmailStr = Field(
         ...,
-        description="Endereço de e-mail do assinante que receberá os alertas de editais.",
+        description="Endereço de e-mail do Usuário.",
         examples=["usuario@exemplo.com"],
     )
-    keywords: str = Field(
+    password: str = Field(
         ...,
-        description="Termos ou palavras-chave separados por vírgula para monitoramento no Diário Oficial/SIGEPE.",
-        examples=["engenharia, civil, infraestrutura, tecnologia"],
+        min_length=8,
+        max_length=72,
+        description="Senha de acesso (entre 8 e 72 caracteres).",
+        examples=["senha-segura-123"],
     )
 
-    model_config = ConfigDict(
-        json_schema_extra={
-            "example": {
-                "email": "usuario@exemplo.com",
-                "keywords": "engenharia, civil, infraestrutura, ti",
-            }
-        }
-    )
-
-    @field_validator("keywords")
+    @field_validator("password")
     @classmethod
-    def keywords_not_empty(cls, v: str) -> str:
-        cleaned = v.strip()
-        if not cleaned:
-            raise ValueError("keywords não pode ser vazio.")
-        return cleaned
+    def password_within_bcrypt_byte_limit(cls, v: str) -> str:
+        if len(v.encode("utf-8")) > 72:
+            raise ValueError("A senha não pode exceder 72 bytes.")
+        return v
 
 
-class SubscribeResponse(BaseModel):
-    """Resposta de confirmação de inscrição."""
+class UserResponse(BaseModel):
+    """Representação pública de um Usuário autenticado."""
+    id: int = Field(..., examples=[1])
+    email: EmailStr = Field(..., examples=["usuario@exemplo.com"])
+    role: UserRole = Field(..., examples=["user"])
+    status: UserStatus = Field(..., examples=["active"])
+
+
+class RegisterResponse(UserResponse):
+    """Resposta após cadastro de novo Usuário com status pendente."""
     message: str = Field(
         ...,
-        description="Mensagem informativa sobre o sucesso da inscrição/atualização.",
-        examples=["Inscrição realizada com sucesso!"],
+        description="Mensagem orientando que o acesso aguarda aprovação por um Admin.",
+        examples=["Cadastro realizado com sucesso! Seu acesso aguarda aprovação por um Admin."],
     )
+
+
+class LoginRequest(BaseModel):
+    """Schema para autenticação de Usuário com e-mail e senha."""
     email: EmailStr = Field(
         ...,
-        description="E-mail cadastrado ou atualizado no sistema.",
+        description="Endereço de e-mail do Usuário.",
         examples=["usuario@exemplo.com"],
+    )
+    password: str = Field(
+        ...,
+        min_length=1,
+        description="Senha cadastrada pelo Usuário.",
+        examples=["senha-segura-123"],
     )
 
 
-class UnsubscribeResponse(BaseModel):
-    """Resposta de cancelamento de assinatura."""
+class LogoutResponse(BaseModel):
+    """Confirmação de encerramento da sessão autenticada."""
     message: str = Field(
         ...,
-        description="Mensagem confirmando o cancelamento do recebimento de alertas.",
-        examples=["Assinatura de usuario@exemplo.com cancelada com sucesso."],
+        description="Mensagem confirmando o encerramento da sessão.",
+        examples=["Sessão encerrada com sucesso."],
     )
 
 

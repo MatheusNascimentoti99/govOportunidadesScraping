@@ -12,6 +12,37 @@ DATABASE_URL: str = os.getenv("DATABASE_URL", "")
 
 # ── Segurança ──────────────────────────────────────────────────────
 API_SECRET_KEY: str = os.getenv("API_SECRET_KEY", "")
+AUTH_COOKIE_NAME: str = "access_token"
+JWT_ALGORITHM: str = "HS256"
+
+
+def get_jwt_secret_key() -> str:
+    return os.getenv("JWT_SECRET_KEY", "").strip()
+
+
+def get_jwt_expire_hours() -> int:
+    return int(os.getenv("JWT_EXPIRE_HOURS", "168"))
+
+
+def get_admin_email() -> str:
+    return os.getenv("ADMIN_EMAIL", "").strip().lower()
+
+
+def get_admin_password() -> str:
+    return os.getenv("ADMIN_PASSWORD", "")
+
+
+def get_frontend_url() -> str:
+    return os.getenv("FRONTEND_URL", "http://localhost:3000").strip().rstrip("/")
+
+
+def is_cookie_secure() -> bool:
+    raw = os.getenv("COOKIE_SECURE", "").strip().lower()
+    if raw in {"1", "true", "yes"}:
+        return True
+    if raw in {"0", "false", "no"}:
+        return False
+    return bool(os.getenv("VERCEL"))
 
 # ── SMTP ───────────────────────────────────────────────────────────
 SMTP_HOST: str = os.getenv("SCRAPY_MAIL_HOST", "smtp.gmail.com")

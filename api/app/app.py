@@ -1,25 +1,49 @@
+from contextlib import asynccontextmanager
 import logging
 import sys
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
+from .auth import bootstrap_initial_admin
+from .auth_routes import auth_router
+from .models import get_db
 from .routes import router
+from .settings import get_admin_email, get_admin_password, get_frontend_url
 
 logging.basicConfig(
     level=logging.INFO,
     format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
     handlers=[logging.StreamHandler(sys.stdout)],
 )
+logger = logging.getLogger("uvicorn.error")
+
+
+@asynccontextmanager
+async def lifespan(application: FastAPI):
+    if get_admin_email() and get_admin_password():
+        db_provider = application.dependency_overrides.get(get_db, get_db)
+        db_gen = db_provider()
+        try:
+            conn = next(db_gen)
+            bootstrap_initial_admin(conn)
+        except Exception as exc:
+            logger.warning("Não foi possível provisionar o Admin inicial na inicialização: %s", exc)
+        finally:
+            try:
+                db_gen.close()
+            except Exception:
+                pass
+    yield
 
 tags_metadata = [
     {
-        "name": "Público - Inscrições",
-        "description": "Endpoints para usuários finais realizarem cadastro de interesse em palavras-chave ou cancelamento de assinatura.",
+        "name": "Autenticação",
+        "description": "Cadastro de Usuários, login com sessão em cookie HttpOnly, consulta de sessão e logout.",
     },
     {
         "name": "Interno - Scraper",
-        "description": "Endpoints consumidos pelo crawler Scrapy (GitHub Actions) para consulta de assinantes ativos.",
+        "description": "Endpoints consumidos pelo crawler Scrapy (GitHub Actions).",
     },
     {
         "name": "Interno - Notificações",
@@ -32,12 +56,12 @@ tags_metadata = [
 ]
 
 app = FastAPI(
-    title="GovOportunidades – Subscription & Notification API",
+    title="GovOportunidades – API de Monitoramento de Editais",
     description="""
-API RESTful para gestão de assinaturas e disparo de alertas de editais governamentais coletados pelo robô Scrapy.
+API RESTful para cadastro e autenticação de **Usuários**, gestão de **Interesses** e envio de **Notificações** de **Editais** governamentais coletados pelo crawler Scrapy.
 
 ### Autenticação
-* **Endpoints Públicos**: Não exigem autenticação.
+* **Sessão Web**: JWT assinado armazenado em cookie `HttpOnly` emitido via `/api/auth/login`.
 * **Endpoints Internos**: Requerem o cabeçalho HTTP `X-API-Key: <sua_chave_secreta>`.
 
 ### Documentação
@@ -45,18 +69,21 @@ API RESTful para gestão de assinaturas e disparo de alertas de editais governam
 * **ReDoc (Documentação em tela cheia)**: `/redoc`
 * **OpenAPI JSON Schema**: `/openapi.json`
 """,
-    version="1.0.0",
+    version="2.0.0",
     openapi_tags=tags_metadata,
+    lifespan=lifespan,
     docs_url="/docs",
     redoc_url="/redoc",
 )
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
-    allow_methods=["GET", "POST", "OPTIONS"],
+    allow_origins=[get_frontend_url()],
+    allow_credentials=True,
+    allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
     allow_headers=["*"],
 )
 
+app.include_router(auth_router)
 app.include_router(router)
 
