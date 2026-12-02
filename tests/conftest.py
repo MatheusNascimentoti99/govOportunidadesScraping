@@ -505,6 +505,8 @@ def auth_env(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("SCRAPY_MAIL_USER", "noreply@govoportunidades.test")
     monkeypatch.setenv("SCRAPY_MAIL_PASS", "smtp-secret-pass")
     monkeypatch.setenv("SCRAPY_MAIL_FROM", "noreply@govoportunidades.test")
+    monkeypatch.setenv("OPENROUTER_API_KEY", "test-openrouter-api-key")
+    monkeypatch.setenv("OPENROUTER_MODEL", "deepseek/deepseek-chat-v3-0324:free")
 
 
 @pytest.fixture

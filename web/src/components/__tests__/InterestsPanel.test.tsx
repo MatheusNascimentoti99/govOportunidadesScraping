@@ -126,7 +126,7 @@ describe("InterestsPanel — Listagem e criação de Interesses", () => {
     );
   });
 
-  it("permite criar Interesse deixando termos de triagem em branco", async () => {
+  it("gera e exibe termos de triagem automaticamente ao criar Interesse com campo em branco", async () => {
     const user = userEvent.setup();
     vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
       const url = String(input);
@@ -145,7 +145,7 @@ describe("InterestsPanel — Listagem e criação de Interesses", () => {
             id: 11,
             title: body.title,
             description: body.description,
-            triage_terms: [],
+            triage_terms: ["educação básica", "ensino superior", "políticas educacionais"],
             status: "active",
             created_at: "2026-12-02T12:05:00Z",
             updated_at: "2026-12-02T12:05:00Z",
@@ -159,6 +159,9 @@ describe("InterestsPanel — Listagem e criação de Interesses", () => {
     render(<InterestsPanel />);
 
     await user.click(await screen.findByRole("button", { name: /novo interesse/i }));
+    expect(screen.queryByRole("button", { name: /sugerir/i })).not.toBeInTheDocument();
+    expect(screen.getByText(/geração automática ao salvar/i)).toBeInTheDocument();
+
     await user.type(screen.getByLabelText(/título/i), "Políticas Educacionais");
     await user.type(
       screen.getByLabelText(/descrição/i),
@@ -166,8 +169,48 @@ describe("InterestsPanel — Listagem e criação de Interesses", () => {
     );
     await user.click(screen.getByRole("button", { name: /criar interesse/i }));
 
-    expect(await screen.findByText("Políticas Educacionais")).toBeInTheDocument();
-    expect(screen.getByText(/nenhum termo de triagem/i)).toBeInTheDocument();
+    const createdCard = (await screen.findByText("Políticas Educacionais")).closest("article")!;
+    expect(within(createdCard).getByText("educação básica")).toBeInTheDocument();
+    expect(within(createdCard).getByText("ensino superior")).toBeInTheDocument();
+    expect(within(createdCard).getByText("políticas educacionais")).toBeInTheDocument();
+    expect(screen.getByRole("status")).toHaveTextContent(/criado com sucesso/i);
+  });
+
+  it("exibe alerta e mantém formulário aberto quando a geração automática falha ao criar (502)", async () => {
+    const user = userEvent.setup();
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const url = String(input);
+      if (url === "/api/interests" && (!init?.method || init.method === "GET")) {
+        return jsonResponse({ interests: [SAMPLE_INTERESTS[0]], total: 1 });
+      }
+      if (url === "/api/interests" && init?.method === "POST") {
+        return jsonResponse(
+          {
+            detail:
+              "Não foi possível gerar os termos de triagem automaticamente no momento. Tente novamente ou informe os termos manualmente.",
+          },
+          502,
+        );
+      }
+      throw new Error(`Chamada inesperada: ${url}`);
+    });
+
+    render(<InterestsPanel />);
+
+    await screen.findByText("Inteligência Artificial no Setor Público");
+    await user.click(screen.getByRole("button", { name: /novo interesse/i }));
+    await user.type(screen.getByLabelText(/título/i), "Saúde Digital");
+    await user.type(
+      screen.getByLabelText(/descrição/i),
+      "Editais para prontuário eletrônico e telemedicina.",
+    );
+    await user.click(screen.getByRole("button", { name: /criar interesse/i }));
+
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent(/não foi possível gerar os termos de triagem/i);
+    expect(screen.getByRole("form", { name: /formulário de interesse/i })).toBeInTheDocument();
+    expect(screen.getByText("Inteligência Artificial no Setor Público")).toBeInTheDocument();
+    expect(screen.queryByRole("heading", { name: "Saúde Digital" })).not.toBeInTheDocument();
   });
 
   it("exibe alerta claro quando o carregamento dos Interesses falha", async () => {
@@ -245,6 +288,86 @@ describe("InterestsPanel — Edição de Interesse", () => {
       "/api/interests/1",
       expect.objectContaining({ method: "PUT", credentials: "include" }),
     );
+  });
+
+  it("gera e exibe novos termos de triagem ao limpar o campo na edição de um Interesse", async () => {
+    const user = userEvent.setup();
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const url = String(input);
+      if (url === "/api/interests" && (!init?.method || init.method === "GET")) {
+        return jsonResponse({ interests: [SAMPLE_INTERESTS[0]], total: 1 });
+      }
+      if (url === "/api/interests/1" && init?.method === "PUT") {
+        const body = JSON.parse(String(init.body));
+        expect(body).toEqual({
+          title: SAMPLE_INTERESTS[0].title,
+          description: SAMPLE_INTERESTS[0].description,
+          triage_terms: [],
+        });
+        return jsonResponse({
+          ...SAMPLE_INTERESTS[0],
+          triage_terms: ["ia generativa", "setor público", "ciência de dados"],
+          updated_at: "2026-12-02T14:05:00Z",
+        });
+      }
+      throw new Error(`Chamada inesperada: ${url}`);
+    });
+
+    render(<InterestsPanel />);
+
+    const card = (await screen.findByText("Inteligência Artificial no Setor Público")).closest(
+      "article",
+    )!;
+    await user.click(within(card).getByRole("button", { name: /editar/i }));
+
+    const termsInput = screen.getByLabelText(/termos de triagem/i);
+    await user.clear(termsInput);
+    await user.click(screen.getByRole("button", { name: /salvar alterações/i }));
+
+    const updatedCard = (
+      await screen.findByText("Inteligência Artificial no Setor Público")
+    ).closest("article")!;
+    expect(within(updatedCard).getByText("ia generativa")).toBeInTheDocument();
+    expect(within(updatedCard).getByText("setor público")).toBeInTheDocument();
+    expect(within(updatedCard).getByText("ciência de dados")).toBeInTheDocument();
+    expect(within(updatedCard).queryByText("machine learning")).not.toBeInTheDocument();
+    expect(screen.getByRole("status")).toHaveTextContent(/atualizado com sucesso/i);
+  });
+
+  it("exibe alerta e preserva Interesse existente quando a edição falha com 503", async () => {
+    const user = userEvent.setup();
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const url = String(input);
+      if (url === "/api/interests" && (!init?.method || init.method === "GET")) {
+        return jsonResponse({ interests: [SAMPLE_INTERESTS[0]], total: 1 });
+      }
+      if (url === "/api/interests/1" && init?.method === "PUT") {
+        return jsonResponse(
+          {
+            detail:
+              "Serviço de geração automática de termos de triagem indisponível no momento.",
+          },
+          503,
+        );
+      }
+      throw new Error(`Chamada inesperada: ${url}`);
+    });
+
+    render(<InterestsPanel />);
+
+    const card = (await screen.findByText("Inteligência Artificial no Setor Público")).closest(
+      "article",
+    )!;
+    await user.click(within(card).getByRole("button", { name: /editar/i }));
+
+    await user.clear(screen.getByLabelText(/termos de triagem/i));
+    await user.click(screen.getByRole("button", { name: /salvar alterações/i }));
+
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent(/indisponível no momento/i);
+    expect(screen.getByRole("form", { name: /formulário de interesse/i })).toBeInTheDocument();
+    expect(within(card).getByText("inteligência artificial")).toBeInTheDocument();
+    expect(within(card).getByText("machine learning")).toBeInTheDocument();
   });
 });
 

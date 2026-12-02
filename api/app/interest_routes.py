@@ -17,8 +17,30 @@ from .schemas import (
     InterestStatus,
     InterestUpdateRequest,
 )
+from .triage_terms_service import (
+    TriageTermsServiceUnavailableError,
+    TriageTermsUpstreamError,
+    generate_triage_terms,
+)
 
 interests_router = APIRouter(prefix="/api/interests", tags=["Interesses"])
+
+
+def _resolve_triage_terms(title: str, description: str, triage_terms: list[str]) -> list[str]:
+    if triage_terms:
+        return triage_terms
+    try:
+        return generate_triage_terms(title=title, description=description)
+    except TriageTermsServiceUnavailableError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=exc.detail,
+        ) from exc
+    except TriageTermsUpstreamError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail=exc.detail,
+        ) from exc
 
 
 def _row_to_interest(row: tuple[Any, ...]) -> dict[str, Any]:
@@ -118,13 +140,15 @@ def list_interests(
     summary="Criar novo Interesse",
     description=(
         "Cria um novo Interesse ativo pertencente ao Usuário autenticado, com título curto, "
-        "descrição em linguagem natural e termos de triagem opcionais."
+        "descrição em linguagem natural e termos de triagem opcionais (gerados automaticamente "
+        "via OpenRouter quando omitidos ou vazios)."
     ),
     responses={
         201: {"description": "Interesse criado com sucesso.", "model": InterestItem},
         401: {"description": "Não autenticado ou sessão inválida.", "model": ErrorResponse},
         422: {"description": "Dados inválidos."},
-        503: {"description": "Banco de dados indisponível.", "model": ErrorResponse},
+        502: {"description": "Falha ao gerar termos de triagem automaticamente via OpenRouter.", "model": ErrorResponse},
+        503: {"description": "Banco de dados ou serviço de geração de termos indisponível.", "model": ErrorResponse},
     },
 )
 def create_interest(
@@ -132,6 +156,8 @@ def create_interest(
     current_user: AuthenticatedUser = Depends(get_current_user),
     conn=Depends(get_db),
 ):
+    resolved_terms = _resolve_triage_terms(body.title, body.description, body.triage_terms)
+
     with conn.cursor() as cur:
         cur.execute(
             """
@@ -139,7 +165,7 @@ def create_interest(
             VALUES (%s, %s, %s, %s, 'active')
             RETURNING id, title, description, triage_terms, status, created_at, updated_at
             """,
-            (current_user.id, body.title, body.description, body.triage_terms),
+            (current_user.id, body.title, body.description, resolved_terms),
         )
         row = cur.fetchone()
         conn.commit()
@@ -191,14 +217,16 @@ def get_interest(
     summary="Editar Interesse",
     description=(
         "Atualiza título, descrição em linguagem natural e termos de triagem de um Interesse "
-        "do Usuário autenticado, avançando `updated_at` para versionamento das Avaliações de Relevância."
+        "do Usuário autenticado, avançando `updated_at` para versionamento das Avaliações de Relevância. "
+        "Quando `triage_terms` é omitido ou vazio, novos termos são gerados automaticamente via OpenRouter."
     ),
     responses={
         200: {"description": "Interesse atualizado com sucesso.", "model": InterestItem},
         401: {"description": "Não autenticado ou sessão inválida.", "model": ErrorResponse},
         404: {"description": "Interesse não encontrado.", "model": ErrorResponse},
         422: {"description": "Dados inválidos."},
-        503: {"description": "Banco de dados indisponível.", "model": ErrorResponse},
+        502: {"description": "Falha ao gerar termos de triagem automaticamente via OpenRouter.", "model": ErrorResponse},
+        503: {"description": "Banco de dados ou serviço de geração de termos indisponível.", "model": ErrorResponse},
     },
 )
 def update_interest(
@@ -207,6 +235,29 @@ def update_interest(
     current_user: AuthenticatedUser = Depends(get_current_user),
     conn=Depends(get_db),
 ):
+    if body.triage_terms:
+        resolved_terms = body.triage_terms
+    else:
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                SELECT id
+                FROM interests
+                WHERE id = %s AND user_id = %s
+                LIMIT 1
+                """,
+                (interest_id, current_user.id),
+            )
+            existing = cur.fetchone()
+
+        if not existing:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Interesse não encontrado.",
+            )
+
+        resolved_terms = _resolve_triage_terms(body.title, body.description, body.triage_terms)
+
     with conn.cursor() as cur:
         cur.execute(
             """
@@ -218,7 +269,7 @@ def update_interest(
             WHERE id = %s AND user_id = %s
             RETURNING id, title, description, triage_terms, status, created_at, updated_at
             """,
-            (body.title, body.description, body.triage_terms, interest_id, current_user.id),
+            (body.title, body.description, resolved_terms, interest_id, current_user.id),
         )
         row = cur.fetchone()
         if row:

@@ -85,8 +85,17 @@ def get_smtp_config() -> SmtpConfig:
 # ── App ────────────────────────────────────────────────────────────
 APP_BASE_URL: str = os.getenv("API_BASE_URL", "http://localhost:8000")
 
-# ── OpenRouter (Resumo com LLM) ────────────────────────────────────
+# ── OpenRouter (Resumo com LLM e Termos de Triagem) ────────────────
+DEFAULT_OPENROUTER_MODEL: str = "deepseek/deepseek-chat-v3-0324:free"
 OPENROUTER_API_KEY: str = os.getenv("OPENROUTER_API_KEY", "").strip()
-OPENROUTER_MODEL: str = os.getenv("OPENROUTER_MODEL", "deepseek/deepseek-chat-v3-0324:free").strip()
+OPENROUTER_MODEL: str = os.getenv("OPENROUTER_MODEL", DEFAULT_OPENROUTER_MODEL).strip() or DEFAULT_OPENROUTER_MODEL
 OPENROUTER_MAX_TEXT_LENGTH: int = int(os.getenv("OPENROUTER_MAX_TEXT_LENGTH", "4000"))
+
+
+def get_openrouter_api_key() -> str:
+    return os.getenv("OPENROUTER_API_KEY", "").strip()
+
+
+def get_openrouter_model() -> str:
+    return os.getenv("OPENROUTER_MODEL", DEFAULT_OPENROUTER_MODEL).strip() or DEFAULT_OPENROUTER_MODEL
 
