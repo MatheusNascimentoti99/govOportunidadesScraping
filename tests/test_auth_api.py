@@ -781,6 +781,7 @@ def test_reset_password_preserves_pending_status(client: TestClient, fake_db: Fa
     "payload",
     [
         {"token": "qualquer", "password": "1234567", "password_confirmation": "1234567"},
+        {"token": "qualquer", "password": "ááá", "password_confirmation": "ááá"},
         {"token": "qualquer", "password": "á" * 37, "password_confirmation": "á" * 37},
         {"token": "qualquer", "password": "nova-senha-123", "password_confirmation": "outra-senha-456"},
         {"token": "qualquer", "password": "nova-senha-123"},
@@ -794,8 +795,13 @@ def test_reset_password_rejects_invalid_password_or_confirmation(
     assert resp.status_code == 422
 
 
-def test_reset_password_accepts_exactly_72_utf8_bytes(client: TestClient, fake_db: FakeUsersDB):
-    email = "limite72@gov.br"
+@pytest.mark.parametrize("boundary_password", ["áááá", "á" * 36])
+def test_reset_password_accepts_utf8_byte_boundaries_8_and_72(
+    client: TestClient,
+    fake_db: FakeUsersDB,
+    boundary_password: str,
+):
+    email = f"limite.{len(boundary_password.encode('utf-8'))}@gov.br"
     fake_db.add_user(
         email=email,
         password_hash=hash_password("senha-antiga-123"),
@@ -803,20 +809,22 @@ def test_reset_password_accepts_exactly_72_utf8_bytes(client: TestClient, fake_d
         status="active",
     )
     raw_token = _issue_reset_token_via_api(client, email)
-    exact_72_bytes = "á" * 36  # 36 chars, 72 UTF-8 bytes
 
     with patch("smtplib.SMTP"):
         resp = client.post(
             "/api/auth/reset-password",
             json={
                 "token": raw_token,
-                "password": exact_72_bytes,
-                "password_confirmation": exact_72_bytes,
+                "password": boundary_password,
+                "password_confirmation": boundary_password,
             },
         )
 
     assert resp.status_code == 200
-    login_resp = client.post("/api/auth/login", json={"email": email, "password": exact_72_bytes})
+    login_resp = client.post(
+        "/api/auth/login",
+        json={"email": email, "password": boundary_password},
+    )
     assert login_resp.status_code == 200
 
 

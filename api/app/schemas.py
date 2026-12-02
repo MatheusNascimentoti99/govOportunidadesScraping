@@ -14,18 +14,13 @@ UserStatus = Literal["pending", "active", "rejected", "disabled"]
 # Autenticação e Cadastro de Usuário
 # ─────────────────────────────────────────────────────────────────────────────
 
-class RegisterRequest(BaseModel):
-    """Schema para solicitação de cadastro de novo Usuário."""
-    email: EmailStr = Field(
-        ...,
-        description="Endereço de e-mail do Usuário.",
-        examples=["usuario@exemplo.com"],
-    )
+class _PasswordConfirmationBase(BaseModel):
+    """Base compartilhada para payloads com senha (8 a 72 bytes UTF-8) e confirmação."""
     password: str = Field(
         ...,
-        min_length=8,
+        min_length=1,
         max_length=72,
-        description="Senha de acesso (entre 8 e 72 caracteres).",
+        description="Senha de acesso (entre 8 e 72 bytes UTF-8).",
         examples=["senha-segura-123"],
     )
     password_confirmation: str = Field(
@@ -37,16 +32,26 @@ class RegisterRequest(BaseModel):
 
     @field_validator("password")
     @classmethod
-    def password_within_bcrypt_byte_limit(cls, v: str) -> str:
-        if len(v.encode("utf-8")) > 72:
-            raise ValueError("A senha não pode exceder 72 bytes.")
+    def password_within_utf8_byte_range(cls, v: str) -> str:
+        byte_len = len(v.encode("utf-8"))
+        if byte_len < 8 or byte_len > 72:
+            raise ValueError("A senha deve ter entre 8 e 72 bytes UTF-8.")
         return v
 
     @model_validator(mode="after")
-    def passwords_must_match(self) -> "RegisterRequest":
+    def passwords_must_match(self) -> "_PasswordConfirmationBase":
         if self.password != self.password_confirmation:
             raise ValueError("As senhas não coincidem.")
         return self
+
+
+class RegisterRequest(_PasswordConfirmationBase):
+    """Schema para solicitação de cadastro de novo Usuário."""
+    email: EmailStr = Field(
+        ...,
+        description="Endereço de e-mail do Usuário.",
+        examples=["usuario@exemplo.com"],
+    )
 
 
 class UserResponse(BaseModel):
@@ -129,40 +134,13 @@ class ResetPasswordValidateResponse(BaseModel):
     )
 
 
-class ResetPasswordRequest(BaseModel):
+class ResetPasswordRequest(_PasswordConfirmationBase):
     """Schema para conclusão da redefinição de senha com token único."""
     token: str = Field(
         default="",
         description="Token único recebido no link de recuperação de senha.",
         examples=["token-secreto-url-safe"],
     )
-    password: str = Field(
-        ...,
-        min_length=8,
-        max_length=72,
-        description="Nova senha de acesso (entre 8 e 72 bytes UTF-8).",
-        examples=["nova-senha-segura-456"],
-    )
-    password_confirmation: str = Field(
-        ...,
-        min_length=1,
-        description="Confirmação da nova senha de acesso.",
-        examples=["nova-senha-segura-456"],
-    )
-
-    @field_validator("password")
-    @classmethod
-    def password_within_bcrypt_byte_limit(cls, v: str) -> str:
-        byte_len = len(v.encode("utf-8"))
-        if byte_len < 8 or byte_len > 72:
-            raise ValueError("A senha deve ter entre 8 e 72 bytes UTF-8.")
-        return v
-
-    @model_validator(mode="after")
-    def passwords_must_match(self) -> "ResetPasswordRequest":
-        if self.password != self.password_confirmation:
-            raise ValueError("As senhas não coincidem.")
-        return self
 
 
 class ResetPasswordResponse(BaseModel):

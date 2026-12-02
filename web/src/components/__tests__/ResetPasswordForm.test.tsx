@@ -90,9 +90,14 @@ describe("ResetPasswordForm — Validação prévia do token e redefinição de 
     const confirmInput = screen.getByLabelText(/confirmar nova senha/i);
     const submitButton = screen.getByRole("button", { name: /redefinir senha/i });
 
-    // Senha curta (< 8 bytes)
+    // Senha curta (< 8 bytes UTF-8)
     await user.type(newPasswordInput, "1234567");
-    expect(screen.getByText(/pelo menos 8 caracteres/i)).toBeInTheDocument();
+    expect(screen.getByText(/pelo menos 8 bytes utf-8/i)).toBeInTheDocument();
+
+    // Senha exatamente com 8 bytes UTF-8 ("áááá" = 4 chars, 8 bytes) é válida
+    await user.clear(newPasswordInput);
+    await user.type(newPasswordInput, "áááá");
+    expect(screen.queryByText(/pelo menos 8 bytes utf-8/i)).not.toBeInTheDocument();
 
     // Senha acima de 72 bytes UTF-8 ("á" * 37 = 74 bytes)
     await user.clear(newPasswordInput);

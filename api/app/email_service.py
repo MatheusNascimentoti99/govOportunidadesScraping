@@ -20,6 +20,20 @@ class EmailDeliveryError(RuntimeError):
     """Erro levantado quando o envio de um e-mail transacional obrigatório falha."""
 
 
+def _send_plain_text_email(smtp, recipient: str, subject: str, body: str) -> None:
+    """Monta mensagem UTF-8 plain-text e envia via SMTP com STARTTLS."""
+    msg = MIMEText(body, "plain", "utf-8")
+    msg["Subject"] = subject
+    msg["From"] = smtp.sender
+    msg["To"] = recipient
+
+    with smtplib.SMTP(smtp.host, smtp.port, timeout=15) as server:
+        server.ehlo()
+        server.starttls()
+        server.login(smtp.user, smtp.password)
+        server.sendmail(smtp.sender, [recipient], msg.as_string())
+
+
 def send_registration_decision_email(email: str, decision: RegistrationDecision) -> None:
     """Envia e-mail SMTP comunicando aprovação ou recusa do cadastro de um Usuário."""
     smtp = get_smtp_config()
@@ -53,17 +67,8 @@ def send_registration_decision_email(email: str, decision: RegistrationDecision)
             "Equipe GovOportunidades"
         )
 
-    msg = MIMEText(body, "plain", "utf-8")
-    msg["Subject"] = subject
-    msg["From"] = smtp.sender
-    msg["To"] = email
-
     try:
-        with smtplib.SMTP(smtp.host, smtp.port, timeout=15) as server:
-            server.ehlo()
-            server.starttls()
-            server.login(smtp.user, smtp.password)
-            server.sendmail(smtp.sender, [email], msg.as_string())
+        _send_plain_text_email(smtp, email, subject, body)
     except Exception as exc:
         logger.error("Erro ao enviar e-mail de decisão (%s) para %s: %s", decision, email, exc)
 
@@ -89,17 +94,8 @@ def send_password_reset_email(email: str, reset_token: str) -> None:
         "Equipe GovOportunidades"
     )
 
-    msg = MIMEText(body, "plain", "utf-8")
-    msg["Subject"] = subject
-    msg["From"] = smtp.sender
-    msg["To"] = email
-
     try:
-        with smtplib.SMTP(smtp.host, smtp.port, timeout=15) as server:
-            server.ehlo()
-            server.starttls()
-            server.login(smtp.user, smtp.password)
-            server.sendmail(smtp.sender, [email], msg.as_string())
+        _send_plain_text_email(smtp, email, subject, body)
     except Exception as exc:
         logger.error("Erro ao enviar e-mail de recuperação de senha para %s: %s", email, exc)
         raise EmailDeliveryError("Falha ao enviar e-mail de recuperação de senha.") from exc
@@ -127,17 +123,8 @@ def send_password_changed_email(email: str) -> None:
         "Equipe GovOportunidades"
     )
 
-    msg = MIMEText(body, "plain", "utf-8")
-    msg["Subject"] = subject
-    msg["From"] = smtp.sender
-    msg["To"] = email
-
     try:
-        with smtplib.SMTP(smtp.host, smtp.port, timeout=15) as server:
-            server.ehlo()
-            server.starttls()
-            server.login(smtp.user, smtp.password)
-            server.sendmail(smtp.sender, [email], msg.as_string())
+        _send_plain_text_email(smtp, email, subject, body)
     except Exception as exc:
         logger.error(
             "Erro ao enviar e-mail de confirmação de alteração de senha para %s: %s",

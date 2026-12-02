@@ -5,6 +5,8 @@ import { useRouter } from "next/navigation";
 import { useEffect, useState, type FormEvent } from "react";
 import {
   ApiError,
+  INVALID_RESET_TOKEN_MESSAGE,
+  RESET_PASSWORD_SUCCESS_MESSAGE,
   confirmPasswordReset,
   validateResetPasswordToken,
 } from "@/lib/auth-api";
@@ -12,10 +14,6 @@ import { TopBar } from "./TopBar";
 
 const MISSING_TOKEN_ERROR =
   "Link de redefinição ausente ou inválido. Solicite um novo link de recuperação.";
-const INVALID_TOKEN_FALLBACK =
-  "Este link de redefinição de senha é inválido ou expirou. Solicite um novo link.";
-const RESET_SUCCESS_FALLBACK =
-  "Senha redefinida com sucesso. Faça login com sua nova senha.";
 
 type ResetPhase = "validating" | "invalid" | "valid" | "success";
 
@@ -29,8 +27,8 @@ function getUtf8ByteLength(value: string): number {
 
 function getPasswordValidationError(password: string): string | null {
   const byteLength = getUtf8ByteLength(password);
-  if (password.length < 8 || byteLength < 8) {
-    return "A senha deve ter pelo menos 8 caracteres (8 a 72 bytes UTF-8).";
+  if (byteLength < 8) {
+    return "A senha deve ter pelo menos 8 bytes UTF-8.";
   }
   if (byteLength > 72) {
     return "A senha não pode exceder 72 bytes UTF-8.";
@@ -71,7 +69,7 @@ export function ResetPasswordForm({ token }: ResetPasswordFormProps) {
         if (result.valid) {
           setPhase("valid");
         } else {
-          setTokenError(INVALID_TOKEN_FALLBACK);
+          setTokenError(INVALID_RESET_TOKEN_MESSAGE);
           setPhase("invalid");
         }
       })
@@ -79,7 +77,7 @@ export function ResetPasswordForm({ token }: ResetPasswordFormProps) {
         if (!active) {
           return;
         }
-        setTokenError(err instanceof ApiError ? err.message : INVALID_TOKEN_FALLBACK);
+        setTokenError(err instanceof ApiError ? err.message : INVALID_RESET_TOKEN_MESSAGE);
         setPhase("invalid");
       });
 
@@ -114,7 +112,7 @@ export function ResetPasswordForm({ token }: ResetPasswordFormProps) {
         password,
         passwordConfirmation,
       );
-      setSuccessMessage(result.message || RESET_SUCCESS_FALLBACK);
+      setSuccessMessage(result.message || RESET_PASSWORD_SUCCESS_MESSAGE);
       setPassword("");
       setPasswordConfirmation("");
       setPhase("success");
@@ -157,7 +155,7 @@ export function ResetPasswordForm({ token }: ResetPasswordFormProps) {
           {phase === "invalid" && (
             <>
               <div role="alert" className="alert alert-error">
-                {tokenError || INVALID_TOKEN_FALLBACK}
+                {tokenError || INVALID_RESET_TOKEN_MESSAGE}
               </div>
               <div className="form">
                 <Link href="/esqueci-senha" className="btn btn-primary">
@@ -188,12 +186,11 @@ export function ResetPasswordForm({ token }: ResetPasswordFormProps) {
                     name="password"
                     type="password"
                     autoComplete="new-password"
-                    minLength={8}
                     required
                     aria-invalid={Boolean(livePasswordError)}
                     value={password}
                     onChange={(e) => setPassword(e.target.value)}
-                    placeholder="Entre 8 e 72 caracteres"
+                    placeholder="Entre 8 e 72 bytes UTF-8"
                   />
                   {livePasswordError ? (
                     <span className="field-error">{livePasswordError}</span>
@@ -209,7 +206,6 @@ export function ResetPasswordForm({ token }: ResetPasswordFormProps) {
                     name="passwordConfirmation"
                     type="password"
                     autoComplete="new-password"
-                    minLength={8}
                     required
                     aria-invalid={passwordMismatch}
                     value={passwordConfirmation}
@@ -237,7 +233,7 @@ export function ResetPasswordForm({ token }: ResetPasswordFormProps) {
           {phase === "success" && (
             <>
               <div role="status" className="alert alert-success">
-                {successMessage || RESET_SUCCESS_FALLBACK}
+                {successMessage || RESET_PASSWORD_SUCCESS_MESSAGE}
               </div>
               <div className="form">
                 <Link href="/login" className="btn btn-primary">

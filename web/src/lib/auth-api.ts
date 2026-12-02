@@ -25,6 +25,12 @@ export interface ResetPasswordResult {
   message: string;
 }
 
+export const INVALID_RESET_TOKEN_MESSAGE =
+  "Este link de redefinição de senha é inválido ou expirou. Solicite um novo link.";
+
+export const RESET_PASSWORD_SUCCESS_MESSAGE =
+  "Senha redefinida com sucesso. Faça login com sua nova senha.";
+
 export class ApiError extends Error {
   status: number;
 
@@ -153,7 +159,7 @@ export async function validateResetPasswordToken(
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ token }),
     },
-    "Este link de redefinição de senha é inválido ou expirou. Solicite um novo link.",
+    INVALID_RESET_TOKEN_MESSAGE,
   );
   return (await response.json()) as ResetPasswordValidateResult;
 }

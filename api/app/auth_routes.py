@@ -59,6 +59,17 @@ _INVALID_RESET_TOKEN_MESSAGE = (
 )
 
 
+def _require_reset_token_hash(token: str) -> str:
+    """Normaliza o token de redefinição, rejeita vazio com 400 e retorna seu hash SHA-256."""
+    raw_token = token.strip()
+    if not raw_token:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=_INVALID_RESET_TOKEN_MESSAGE,
+        )
+    return hash_password_reset_token(raw_token)
+
+
 @auth_router.post(
     "/register",
     response_model=RegisterResponse,
@@ -315,14 +326,7 @@ def forgot_password(body: ForgotPasswordRequest, conn=Depends(get_db)):
     },
 )
 def validate_reset_password_token(body: ResetPasswordValidateRequest, conn=Depends(get_db)):
-    raw_token = body.token.strip()
-    if not raw_token:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail=_INVALID_RESET_TOKEN_MESSAGE,
-        )
-
-    token_hash = hash_password_reset_token(raw_token)
+    token_hash = _require_reset_token_hash(body.token)
     with conn.cursor() as cur:
         cur.execute(
             """
@@ -372,14 +376,7 @@ def validate_reset_password_token(body: ResetPasswordValidateRequest, conn=Depen
     },
 )
 def reset_password(body: ResetPasswordRequest, conn=Depends(get_db)):
-    raw_token = body.token.strip()
-    if not raw_token:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail=_INVALID_RESET_TOKEN_MESSAGE,
-        )
-
-    token_hash = hash_password_reset_token(raw_token)
+    token_hash = _require_reset_token_hash(body.token)
     new_password_hash = hash_password(body.password)
     now = datetime.now(timezone.utc)
 
