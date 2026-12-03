@@ -17,16 +17,12 @@ function isMainDetailsSummary(target: EventTarget | null): target is HTMLElement
   );
 }
 
-window.addEventListener("keydown", (event) => {
-  if (!event.defaultPrevented && event.key === "Enter" && isMainDetailsSummary(event.target)) {
+function handleSummaryActivationKey(event: KeyboardEvent, expectedKey: string) {
+  if (!event.defaultPrevented && event.key === expectedKey && isMainDetailsSummary(event.target)) {
     event.preventDefault();
     event.target.click();
   }
-});
+}
 
-window.addEventListener("keyup", (event) => {
-  if (!event.defaultPrevented && event.key === " " && isMainDetailsSummary(event.target)) {
-    event.preventDefault();
-    event.target.click();
-  }
-});
+window.addEventListener("keydown", (event) => handleSummaryActivationKey(event, "Enter"));
+window.addEventListener("keyup", (event) => handleSummaryActivationKey(event, " "));

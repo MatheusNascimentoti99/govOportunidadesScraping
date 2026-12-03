@@ -169,7 +169,7 @@ describe("SentNotificationsPanel — Histórico de Editais enviados", () => {
     expect(details).toHaveAttribute("open");
 
     const justificationsList = within(firstRow!).getByRole("list", {
-      name: "Justificativas da IA",
+      name: "Justificativas da Inteligência Artificial",
     });
     expect(justificationsList).toBeVisible();
     expect(
@@ -227,7 +227,7 @@ describe("SentNotificationsPanel — Histórico de Editais enviados", () => {
     await user.click(summary);
 
     const justificationsList = within(row!).getByRole("list", {
-      name: "Justificativas da IA",
+      name: "Justificativas da Inteligência Artificial",
     });
     expect(within(justificationsList).getByText("Dados Abertos")).toBeVisible();
     expect(within(justificationsList).getByText("Governo Digital")).toBeVisible();
