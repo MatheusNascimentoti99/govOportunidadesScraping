@@ -378,7 +378,7 @@ class ConsolidatedNotificationPipeline:
                     "Content-Type": "application/json",
                 },
                 data=json.dumps(payload),
-                timeout=15,
+                timeout=60,
             )
             resp.raise_for_status()
             data = resp.json()
