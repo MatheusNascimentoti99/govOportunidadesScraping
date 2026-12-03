@@ -1,5 +1,7 @@
 import { render, screen, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import type { SentNotification } from "@/lib/notifications-api";
 import { SentNotificationsPanel } from "../SentNotificationsPanel";
 
 function jsonResponse(body: unknown, status = 200): Response {
@@ -48,9 +50,39 @@ const SAMPLE_NOTIFICATIONS = [
   },
 ] as const;
 
+function makeNotifications(count: number): SentNotification[] {
+  return Array.from({ length: count }, (_, idx) => {
+    const number = count - idx;
+    const sentAt = new Date(Date.UTC(2026, 11, 1, 12, 0) - idx * 60_000).toISOString();
+    return {
+      id: number,
+      edital_url: `https://oportunidades.sigepe.gov.br/oportunidades-portal/api/html/${7000 + number}`,
+      sent_at: sentAt,
+      matched_interests: [
+        {
+          interest_id: 1,
+          title: "IA no Setor Público",
+          status: "active",
+          justification: `Justificativa do edital ${7000 + number}.`,
+        },
+      ],
+    };
+  });
+}
+
+function createDeferred<T>() {
+  let resolve!: (value: T) => void;
+  let reject!: (reason?: unknown) => void;
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+}
+
 function mockFetch(body: unknown, status = 200) {
   return vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
-    if (String(input) === "/api/notifications") {
+    if (String(input) === "/api/notifications?limit=20&offset=0") {
       return jsonResponse(body, status);
     }
     throw new Error(`Chamada inesperada: ${String(input)}`);
@@ -62,8 +94,13 @@ describe("SentNotificationsPanel — Histórico de Editais enviados", () => {
     vi.restoreAllMocks();
   });
 
-  it("lista as Notificações com data, link seguro do Edital, chips e fallback de Interesse removido", async () => {
-    const fetchMock = mockFetch({ notifications: SAMPLE_NOTIFICATIONS, total: 3 });
+  it("lista as Notificações com data, link seguro do Edital, chips, resumo e botões desabilitados", async () => {
+    const fetchMock = mockFetch({
+      notifications: SAMPLE_NOTIFICATIONS,
+      total: 3,
+      limit: 20,
+      offset: 0,
+    });
 
     render(<SentNotificationsPanel />);
 
@@ -106,27 +143,293 @@ describe("SentNotificationsPanel — Histórico de Editais enviados", () => {
     expect(screen.queryByRole("link", { name: "javascript:alert(1)" })).not.toBeInTheDocument();
     expect(screen.getByText("javascript:alert(1)")).toBeInTheDocument();
 
+    expect(screen.getByText("Exibindo 1–3 de 3")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /^anterior$/i })).toBeDisabled();
+    expect(screen.getByRole("button", { name: /^próxima$/i })).toBeDisabled();
+
     expect(fetchMock).toHaveBeenCalledWith(
-      "/api/notifications",
-      expect.objectContaining({ method: "GET", credentials: "include" }),
+      "/api/notifications?limit=20&offset=0",
+      expect.objectContaining({
+        method: "GET",
+        credentials: "include",
+        signal: expect.any(AbortSignal),
+      }),
     );
   });
 
-  it("exibe estado vazio quando o Usuário nunca recebeu notificações", async () => {
-    mockFetch({ notifications: [], total: 0 });
+  it("exibe estado vazio sem paginação quando o Usuário nunca recebeu notificações", async () => {
+    mockFetch({ notifications: [], total: 0, limit: 20, offset: 0 });
 
     render(<SentNotificationsPanel />);
 
     expect(await screen.findByText(/nenhuma notificação enviada/i)).toBeInTheDocument();
     expect(screen.queryByRole("table")).not.toBeInTheDocument();
+    expect(screen.queryByRole("navigation", { name: /paginação/i })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /^anterior$/i })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /^próxima$/i })).not.toBeInTheDocument();
   });
 
-  it("exibe a mensagem de erro devolvida pela API", async () => {
-    mockFetch({ detail: "Banco de dados indisponível." }, 503);
+  it("exibe a mensagem de erro devolvida pela API e permite tentar novamente", async () => {
+    const user = userEvent.setup();
+    let attempt = 0;
+    const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      if (String(input) !== "/api/notifications?limit=20&offset=0") {
+        throw new Error(`Chamada inesperada: ${String(input)}`);
+      }
+      attempt += 1;
+      if (attempt === 1) {
+        return jsonResponse({ detail: "Banco de dados indisponível." }, 503);
+      }
+      return jsonResponse({
+        notifications: SAMPLE_NOTIFICATIONS,
+        total: 3,
+        limit: 20,
+        offset: 0,
+      });
+    });
 
     render(<SentNotificationsPanel />);
 
     expect(await screen.findByRole("alert")).toHaveTextContent("Banco de dados indisponível.");
     expect(screen.queryByText(/nenhuma notificação enviada/i)).not.toBeInTheDocument();
+    expect(screen.queryByText(/exibindo/i)).not.toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: /tentar novamente/i }));
+
+    expect(await screen.findByText("Edital #7415")).toBeInTheDocument();
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    expect(screen.getByText("Exibindo 1–3 de 3")).toBeInTheDocument();
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it("navega entre páginas buscando apenas a página solicitada e respeita limites", async () => {
+    const user = userEvent.setup();
+    const allItems = makeNotifications(45);
+    const requestedUrls: string[] = [];
+
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = String(input);
+      requestedUrls.push(url);
+      const parsed = new URL(url, "http://localhost");
+      const limit = Number(parsed.searchParams.get("limit"));
+      const offset = Number(parsed.searchParams.get("offset"));
+      return jsonResponse({
+        notifications: allItems.slice(offset, offset + limit),
+        total: allItems.length,
+        limit,
+        offset,
+      });
+    });
+
+    render(<SentNotificationsPanel />);
+
+    // Página 1 (1-20 de 45)
+    expect(await screen.findByText("Edital #7045")).toBeInTheDocument();
+    expect(screen.getByText("Edital #7026")).toBeInTheDocument();
+    expect(screen.queryByText("Edital #7025")).not.toBeInTheDocument();
+    expect(screen.getByText("Exibindo 1–20 de 45")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /^anterior$/i })).toBeDisabled();
+    expect(screen.getByRole("button", { name: /^próxima$/i })).toBeEnabled();
+
+    // Página 2 (21-40 de 45)
+    await user.click(screen.getByRole("button", { name: /^próxima$/i }));
+    expect(await screen.findByText("Edital #7025")).toBeInTheDocument();
+    expect(screen.getByText("Edital #7006")).toBeInTheDocument();
+    expect(screen.queryByText("Edital #7045")).not.toBeInTheDocument();
+    expect(screen.queryByText("Edital #7005")).not.toBeInTheDocument();
+    expect(screen.getByText("Exibindo 21–40 de 45")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /^anterior$/i })).toBeEnabled();
+    expect(screen.getByRole("button", { name: /^próxima$/i })).toBeEnabled();
+
+    // Página 3 (41-45 de 45)
+    await user.click(screen.getByRole("button", { name: /^próxima$/i }));
+    expect(await screen.findByText("Edital #7005")).toBeInTheDocument();
+    expect(screen.getByText("Edital #7001")).toBeInTheDocument();
+    expect(screen.queryByText("Edital #7025")).not.toBeInTheDocument();
+    expect(screen.getByText("Exibindo 41–45 de 45")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /^anterior$/i })).toBeEnabled();
+    expect(screen.getByRole("button", { name: /^próxima$/i })).toBeDisabled();
+
+    // Volta para Página 2
+    await user.click(screen.getByRole("button", { name: /^anterior$/i }));
+    expect(await screen.findByText("Edital #7025")).toBeInTheDocument();
+    expect(screen.getByText("Exibindo 21–40 de 45")).toBeInTheDocument();
+
+    // Volta para Página 1
+    await user.click(screen.getByRole("button", { name: /^anterior$/i }));
+    expect(await screen.findByText("Edital #7045")).toBeInTheDocument();
+    expect(screen.getByText("Exibindo 1–20 de 45")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /^anterior$/i })).toBeDisabled();
+    expect(screen.getByRole("button", { name: /^próxima$/i })).toBeEnabled();
+
+    expect(requestedUrls).toEqual([
+      "/api/notifications?limit=20&offset=0",
+      "/api/notifications?limit=20&offset=20",
+      "/api/notifications?limit=20&offset=40",
+      "/api/notifications?limit=20&offset=20",
+      "/api/notifications?limit=20&offset=0",
+    ]);
+  });
+
+  it("desabilita Anterior e Próxima quando o total coincide exatamente com o tamanho da página", async () => {
+    const items = makeNotifications(20);
+    mockFetch({ notifications: items, total: 20, limit: 20, offset: 0 });
+
+    render(<SentNotificationsPanel />);
+
+    expect(await screen.findByText("Exibindo 1–20 de 20")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /^anterior$/i })).toBeDisabled();
+    expect(screen.getByRole("button", { name: /^próxima$/i })).toBeDisabled();
+  });
+
+  it("preserva o estado de carregamento ao trocar de página", async () => {
+    const user = userEvent.setup();
+    const allItems = makeNotifications(25);
+    const secondPageDeferred = createDeferred<Response>();
+
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = String(input);
+      if (url === "/api/notifications?limit=20&offset=0") {
+        return jsonResponse({
+          notifications: allItems.slice(0, 20),
+          total: 25,
+          limit: 20,
+          offset: 0,
+        });
+      }
+      if (url === "/api/notifications?limit=20&offset=20") {
+        return secondPageDeferred.promise;
+      }
+      throw new Error(`Chamada inesperada: ${url}`);
+    });
+
+    render(<SentNotificationsPanel />);
+
+    expect(await screen.findByText("Exibindo 1–20 de 25")).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: /^próxima$/i }));
+
+    expect(screen.getByText(/carregando notificações enviadas/i)).toBeInTheDocument();
+    expect(screen.queryByRole("table")).not.toBeInTheDocument();
+    expect(screen.queryByText("Exibindo 1–20 de 25")).not.toBeInTheDocument();
+
+    secondPageDeferred.resolve(
+      jsonResponse({
+        notifications: allItems.slice(20, 25),
+        total: 25,
+        limit: 20,
+        offset: 20,
+      }),
+    );
+
+    expect(await screen.findByText("Edital #7005")).toBeInTheDocument();
+    expect(screen.getByText("Exibindo 21–25 de 25")).toBeInTheDocument();
+    expect(screen.queryByText(/carregando notificações enviadas/i)).not.toBeInTheDocument();
+  });
+
+  it("preserva o estado de erro ao trocar de página e permite tentar novamente ou voltar", async () => {
+    const user = userEvent.setup();
+    const allItems = makeNotifications(25);
+    let pageTwoCalls = 0;
+
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = String(input);
+      if (url === "/api/notifications?limit=20&offset=0") {
+        return jsonResponse({
+          notifications: allItems.slice(0, 20),
+          total: 25,
+          limit: 20,
+          offset: 0,
+        });
+      }
+      if (url === "/api/notifications?limit=20&offset=20") {
+        pageTwoCalls += 1;
+        if (pageTwoCalls === 1 || pageTwoCalls === 3) {
+          return jsonResponse({ detail: "Erro temporário ao buscar página 2." }, 503);
+        }
+        return jsonResponse({
+          notifications: allItems.slice(20, 25),
+          total: 25,
+          limit: 20,
+          offset: 20,
+        });
+      }
+      throw new Error(`Chamada inesperada: ${url}`);
+    });
+
+    render(<SentNotificationsPanel />);
+
+    expect(await screen.findByText("Exibindo 1–20 de 25")).toBeInTheDocument();
+
+    // Vai para página 2 -> erro 503 sem manter tabela antiga
+    await user.click(screen.getByRole("button", { name: /^próxima$/i }));
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "Erro temporário ao buscar página 2.",
+    );
+    expect(screen.queryByRole("table")).not.toBeInTheDocument();
+    expect(screen.queryByText(/exibindo/i)).not.toBeInTheDocument();
+
+    // Tentar novamente na página 2 -> recupera página 2
+    await user.click(screen.getByRole("button", { name: /tentar novamente/i }));
+    expect(await screen.findByText("Edital #7005")).toBeInTheDocument();
+    expect(screen.getByText("Exibindo 21–25 de 25")).toBeInTheDocument();
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+
+    // Volta para página 1, tenta página 2 com novo erro, e usa Anterior para voltar à página 1
+    await user.click(screen.getByRole("button", { name: /^anterior$/i }));
+    expect(await screen.findByText("Exibindo 1–20 de 25")).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: /^próxima$/i }));
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "Erro temporário ao buscar página 2.",
+    );
+
+    await user.click(screen.getByRole("button", { name: /^anterior$/i }));
+    expect(await screen.findByText("Edital #7025")).toBeInTheDocument();
+    expect(screen.getByText("Exibindo 1–20 de 25")).toBeInTheDocument();
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  });
+
+  it("lida com página vazia após o fim dos registros sem intervalo quebrado", async () => {
+    const user = userEvent.setup();
+    const allItems = makeNotifications(20);
+
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = String(input);
+      if (url === "/api/notifications?limit=20&offset=0") {
+        return jsonResponse({
+          notifications: allItems,
+          total: 25,
+          limit: 20,
+          offset: 0,
+        });
+      }
+      if (url === "/api/notifications?limit=20&offset=20") {
+        return jsonResponse({
+          notifications: [],
+          total: 20,
+          limit: 20,
+          offset: 20,
+        });
+      }
+      throw new Error(`Chamada inesperada: ${url}`);
+    });
+
+    render(<SentNotificationsPanel />);
+
+    expect(await screen.findByText("Exibindo 1–20 de 25")).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: /^próxima$/i }));
+
+    expect(await screen.findByText(/nenhum edital nesta página/i)).toBeInTheDocument();
+    expect(screen.queryByRole("table")).not.toBeInTheDocument();
+    expect(screen.getByText("Exibindo 0 de 20")).toBeInTheDocument();
+    expect(screen.queryByText(/21–20/)).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /^anterior$/i })).toBeEnabled();
+    expect(screen.getByRole("button", { name: /^próxima$/i })).toBeDisabled();
+
+    await user.click(screen.getByRole("button", { name: /^anterior$/i }));
+    expect(await screen.findByText("Exibindo 1–20 de 25")).toBeInTheDocument();
+    expect(screen.getByRole("table")).toBeInTheDocument();
   });
 });

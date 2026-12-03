@@ -550,9 +550,9 @@ class FakeUsersCursor:
             return
 
         if sql_upper.startswith("SELECT N.ID, N.EDITAL_URL, N.SENT_AT") and (
-            "FROM NOTIFICATIONS AS N" in sql_upper
+            "FROM NOTIFICATIONS" in sql_upper
         ):
-            user_id = params[0]
+            user_id, limit, offset = params
             rows: list[tuple[Any, ...]] = []
             for notification in self._store.notifications:
                 if notification["user_id"] != user_id:
@@ -602,7 +602,7 @@ class FakeUsersCursor:
                 key=lambda row: (_normalize_utc(row[2]), row[0]),
                 reverse=True,
             )
-            self._result = rows
+            self._result = rows[offset : offset + limit]
             return
 
         if sql_upper.startswith(

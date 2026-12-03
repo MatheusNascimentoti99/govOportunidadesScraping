@@ -742,8 +742,22 @@ class SentNotificationsListResponse(BaseModel):
     )
     total: int = Field(
         ...,
+        ge=0,
         description="Total de Notificações enviadas ao Usuário.",
         examples=[1],
+    )
+    limit: int = Field(
+        ...,
+        ge=1,
+        le=100,
+        description="Quantidade máxima de Notificações retornadas nesta página.",
+        examples=[20],
+    )
+    offset: int = Field(
+        ...,
+        ge=0,
+        description="Quantidade de Notificações ignoradas antes desta página.",
+        examples=[0],
     )
 
 

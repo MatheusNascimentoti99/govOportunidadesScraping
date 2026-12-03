@@ -20,8 +20,8 @@ describe("DashboardShell — Notificações enviadas", () => {
       if (url === "/api/interests") {
         return jsonResponse({ interests: [], total: 0 });
       }
-      if (url === "/api/notifications") {
-        return jsonResponse({ notifications: [], total: 0 });
+      if (url === "/api/notifications?limit=20&offset=0") {
+        return jsonResponse({ notifications: [], total: 0, limit: 20, offset: 0 });
       }
       throw new Error(`Chamada inesperada: ${url}`);
     });

@@ -3,7 +3,8 @@ Testes HTTP do histórico de Notificações enviadas – tests/test_notification
 ===================================================================================
 Testa o comportamento observável pela fronteira HTTP (TestClient) com `get_db`
 sobrescrito por `FakeUsersDB`: autenticação, isolamento entre Usuários,
-ordenação, deduplicação por Interesse, preferência histórica pela Avaliação de
+ordenação, paginação (`limit`/`offset`, `total` completo, página vazia, validação
+422), deduplicação por Interesse, preferência histórica pela Avaliação de
 Relevância registrada até o envio, fallback para a mais recente e Interesses
 excluídos.
 """
@@ -11,6 +12,7 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
 
+import pytest
 from fastapi.testclient import TestClient
 
 from tests.conftest import FakeUsersDB, login_as
@@ -68,7 +70,12 @@ def test_empty_history_returns_zero_total(client: TestClient, fake_db: FakeUsers
     response = client.get("/api/notifications")
 
     assert response.status_code == 200
-    assert response.json() == {"notifications": [], "total": 0}
+    assert response.json() == {
+        "notifications": [],
+        "total": 0,
+        "limit": 20,
+        "offset": 0,
+    }
 
 
 def test_user_sees_only_own_notifications_newest_first(
@@ -331,3 +338,186 @@ def test_notifications_with_same_sent_at_are_ordered_by_id_desc(
 
     ids = [item["id"] for item in response.json()["notifications"]]
     assert ids == [second["id"], first["id"]]
+
+
+def _seed_notifications_newest_first(
+    fake_db: FakeUsersDB,
+    *,
+    user_id: int,
+    count: int,
+    slug: str = "edital",
+    start: datetime = BASE,
+    step_minutes: int = 1,
+) -> list[dict]:
+    created = [
+        fake_db.add_notification(
+            user_id=user_id,
+            edital_url=f"https://oportunidades.sigepe.gov.br/oportunidades-portal/api/html/{slug}-{idx}",
+            sent_at=start + timedelta(minutes=idx * step_minutes),
+        )
+        for idx in range(count)
+    ]
+    return list(reversed(created))
+
+
+def test_pagination_defaults_limit_20_offset_0_and_navigates_pages(
+    client: TestClient,
+    fake_db: FakeUsersDB,
+):
+    user = login_as(client, fake_db, email="paginacao@gov.br")
+    expected = _seed_notifications_newest_first(fake_db, user_id=user["id"], count=25)
+    expected_ids = [item["id"] for item in expected]
+
+    first_page = client.get("/api/notifications")
+    assert first_page.status_code == 200
+    first_data = first_page.json()
+    assert first_data["total"] == 25
+    assert first_data["limit"] == 20
+    assert first_data["offset"] == 0
+    first_ids = [item["id"] for item in first_data["notifications"]]
+    assert first_ids == expected_ids[:20]
+
+    second_page = client.get("/api/notifications?offset=20")
+    assert second_page.status_code == 200
+    second_data = second_page.json()
+    assert second_data["total"] == 25
+    assert second_data["limit"] == 20
+    assert second_data["offset"] == 20
+    second_ids = [item["id"] for item in second_data["notifications"]]
+    assert second_ids == expected_ids[20:]
+    assert first_ids + second_ids == expected_ids
+
+    custom_page = client.get("/api/notifications?limit=10&offset=10")
+    assert custom_page.status_code == 200
+    custom_data = custom_page.json()
+    assert custom_data["total"] == 25
+    assert custom_data["limit"] == 10
+    assert custom_data["offset"] == 10
+    assert [item["id"] for item in custom_data["notifications"]] == expected_ids[10:20]
+
+
+def test_pagination_supports_maximum_limit_100(
+    client: TestClient,
+    fake_db: FakeUsersDB,
+):
+    user = login_as(client, fake_db, email="maxlimit@gov.br")
+    expected = _seed_notifications_newest_first(fake_db, user_id=user["id"], count=105)
+    expected_ids = [item["id"] for item in expected]
+
+    page_one = client.get("/api/notifications?limit=100")
+    assert page_one.status_code == 200
+    data_one = page_one.json()
+    assert data_one["total"] == 105
+    assert data_one["limit"] == 100
+    assert data_one["offset"] == 0
+    assert [item["id"] for item in data_one["notifications"]] == expected_ids[:100]
+
+    page_two = client.get("/api/notifications?limit=100&offset=100")
+    assert page_two.status_code == 200
+    data_two = page_two.json()
+    assert data_two["total"] == 105
+    assert data_two["limit"] == 100
+    assert data_two["offset"] == 100
+    assert [item["id"] for item in data_two["notifications"]] == expected_ids[100:]
+
+
+@pytest.mark.parametrize("offset", [25, 40])
+def test_pagination_empty_last_page_preserves_total_limit_and_offset(
+    client: TestClient,
+    fake_db: FakeUsersDB,
+    offset: int,
+):
+    user = login_as(client, fake_db, email="ultima-vazia@gov.br")
+    _seed_notifications_newest_first(fake_db, user_id=user["id"], count=25)
+
+    response = client.get(f"/api/notifications?limit=20&offset={offset}")
+
+    assert response.status_code == 200
+    assert response.json() == {
+        "notifications": [],
+        "total": 25,
+        "limit": 20,
+        "offset": offset,
+    }
+
+
+@pytest.mark.parametrize(
+    "query_string",
+    [
+        "limit=0",
+        "limit=-1",
+        "limit=101",
+        "limit=abc",
+        "limit=1.5",
+        "offset=-1",
+        "offset=abc",
+        "offset=2.5",
+    ],
+)
+def test_pagination_rejects_invalid_params_with_422(
+    client: TestClient,
+    fake_db: FakeUsersDB,
+    query_string: str,
+):
+    login_as(client, fake_db, email="validacao@gov.br")
+
+    response = client.get(f"/api/notifications?{query_string}")
+
+    assert response.status_code == 422
+
+
+def test_pagination_isolates_notifications_between_users(
+    client: TestClient,
+    fake_db: FakeUsersDB,
+):
+    user_a = login_as(client, fake_db, email="user-a@gov.br")
+    user_b = login_as(client, fake_db, email="user-b@gov.br")
+
+    expected_a = _seed_notifications_newest_first(
+        fake_db,
+        user_id=user_a["id"],
+        count=5,
+        slug="user-a",
+        start=BASE,
+        step_minutes=2,
+    )
+    expected_b = _seed_notifications_newest_first(
+        fake_db,
+        user_id=user_b["id"],
+        count=3,
+        slug="user-b",
+        start=BASE + timedelta(minutes=1),
+        step_minutes=2,
+    )
+    ids_a = [item["id"] for item in expected_a]
+    ids_b = [item["id"] for item in expected_b]
+
+    login_as(client, fake_db, email="user-a@gov.br")
+    collected_a: list[int] = []
+    for offset in (0, 2, 4):
+        resp = client.get(f"/api/notifications?limit=2&offset={offset}")
+        assert resp.status_code == 200
+        body = resp.json()
+        assert body["total"] == 5
+        assert body["limit"] == 2
+        assert body["offset"] == offset
+        page_ids = [item["id"] for item in body["notifications"]]
+        assert page_ids == ids_a[offset : offset + 2]
+        collected_a.extend(page_ids)
+    assert collected_a == ids_a
+    assert set(collected_a).isdisjoint(ids_b)
+
+    login_as(client, fake_db, email="user-b@gov.br")
+    collected_b: list[int] = []
+    for offset in (0, 2, 4):
+        resp = client.get(f"/api/notifications?limit=2&offset={offset}")
+        assert resp.status_code == 200
+        body = resp.json()
+        assert body["total"] == 3
+        assert body["limit"] == 2
+        assert body["offset"] == offset
+        page_ids = [item["id"] for item in body["notifications"]]
+        assert page_ids == ids_b[offset : offset + 2]
+        collected_b.extend(page_ids)
+    assert collected_b == ids_b
+    assert set(collected_b).isdisjoint(ids_a)

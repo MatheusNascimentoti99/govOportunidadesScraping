@@ -15,15 +15,34 @@ export interface SentNotification {
   matched_interests: MatchedNotificationInterest[];
 }
 
+export const NOTIFICATIONS_PAGE_SIZE = 20;
+
 export interface SentNotificationsListResponse {
   notifications: SentNotification[];
   total: number;
+  limit: number;
+  offset: number;
 }
 
-export async function fetchSentNotifications(): Promise<SentNotificationsListResponse> {
+export interface FetchSentNotificationsOptions {
+  limit?: number;
+  offset?: number;
+  signal?: AbortSignal;
+}
+
+export async function fetchSentNotifications(
+  options: FetchSentNotificationsOptions = {},
+): Promise<SentNotificationsListResponse> {
+  const limit = options.limit ?? NOTIFICATIONS_PAGE_SIZE;
+  const offset = options.offset ?? 0;
+  const params = new URLSearchParams({
+    limit: String(limit),
+    offset: String(offset),
+  });
+  const init: RequestInit = options.signal ? { method: "GET", signal: options.signal } : { method: "GET" };
   const response = await apiRequest(
-    "/api/notifications",
-    { method: "GET" },
+    `/api/notifications?${params.toString()}`,
+    init,
     "Não foi possível carregar as notificações enviadas.",
   );
   return (await response.json()) as SentNotificationsListResponse;
