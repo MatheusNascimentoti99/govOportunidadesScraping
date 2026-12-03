@@ -2,6 +2,7 @@ import Link from "next/link";
 import type { AuthenticatedUser } from "@/lib/auth-api";
 import { InterestsPanel } from "./InterestsPanel";
 import { PageShell } from "./PageShell";
+import { SentNotificationsPanel } from "./SentNotificationsPanel";
 import { TopBar } from "./TopBar";
 
 interface DashboardShellProps {
@@ -53,6 +54,7 @@ export function DashboardShell({
 
         <div className="dashboard-stack">
           <InterestsPanel />
+          <SentNotificationsPanel />
 
           {user.role === "admin" && (
             <section className="card" aria-labelledby="admin-shortcut-title">

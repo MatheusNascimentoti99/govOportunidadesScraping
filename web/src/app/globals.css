@@ -625,6 +625,47 @@ body {
   margin-top: 0.35rem;
 }
 
+.sent-notifications-table td {
+  vertical-align: top;
+}
+
+.sent-at-cell {
+  color: var(--text-muted);
+  font-size: 0.88rem;
+  white-space: nowrap;
+}
+
+.edital-link {
+  color: var(--primary);
+  font-weight: 600;
+  text-decoration: none;
+  overflow-wrap: anywhere;
+}
+
+.edital-link:hover {
+  color: var(--primary-hover);
+  text-decoration: underline;
+}
+
+.edital-link-fallback {
+  color: var(--text-muted);
+  overflow-wrap: anywhere;
+}
+
+.matched-interests {
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+}
+
+.matched-interest {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  flex-wrap: wrap;
+}
+
 .form-actions {
   display: flex;
   justify-content: flex-end;
@@ -654,6 +695,10 @@ body {
 
   .form-actions .btn {
     flex: 1 1 100%;
+  }
+
+  .sent-notifications-table {
+    min-width: 620px;
   }
 }
 

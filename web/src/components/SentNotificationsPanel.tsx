@@ -1,0 +1,198 @@
+"use client";
+
+import { useEffect, useState } from "react";
+import { ApiError } from "@/lib/auth-api";
+import {
+  fetchSentNotifications,
+  type MatchedNotificationInterest,
+  type SentNotification,
+} from "@/lib/notifications-api";
+import type { InterestStatus } from "@/lib/interests-api";
+
+const DEFAULT_COMM_ERROR = "Erro de comunicação com o servidor. Tente novamente.";
+
+const INTEREST_STATUS_META: Record<InterestStatus, { label: string; className: string }> = {
+  active: { label: "Ativo", className: "status-badge status-approved" },
+  paused: { label: "Pausado", className: "status-badge status-pending" },
+};
+
+const SENT_AT_FORMATTER = new Intl.DateTimeFormat("pt-BR", {
+  dateStyle: "short",
+  timeStyle: "short",
+});
+
+function getErrorMessage(err: unknown, fallback = DEFAULT_COMM_ERROR): string {
+  return err instanceof ApiError ? err.message : fallback;
+}
+
+function formatSentAt(value: string): string {
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) {
+    return value;
+  }
+  return SENT_AT_FORMATTER.format(date);
+}
+
+interface EditalLink {
+  href: string | null;
+  label: string;
+}
+
+function parseEditalLink(rawUrl: string): EditalLink {
+  try {
+    const url = new URL(rawUrl);
+    if (url.protocol !== "http:" && url.protocol !== "https:") {
+      return { href: null, label: rawUrl };
+    }
+    const numericId = url.pathname.match(/\/(\d+)\/?$/);
+    return {
+      href: rawUrl,
+      label: numericId ? `Edital #${numericId[1]}` : rawUrl,
+    };
+  } catch {
+    return { href: null, label: rawUrl };
+  }
+}
+
+function EditalCell({ url }: { url: string }) {
+  const { href, label } = parseEditalLink(url);
+
+  if (!href) {
+    return (
+      <span className="edital-link-fallback" title={url}>
+        {label}
+      </span>
+    );
+  }
+
+  return (
+    <a
+      className="edital-link"
+      href={href}
+      target="_blank"
+      rel="noopener noreferrer"
+      title={url}
+    >
+      {label}
+    </a>
+  );
+}
+
+function MatchedInterestsCell({ interests }: { interests: MatchedNotificationInterest[] }) {
+  if (interests.length === 0) {
+    return <span className="muted-action">Interesse removido</span>;
+  }
+
+  return (
+    <ul className="matched-interests" aria-label="Interesses relacionados">
+      {interests.map((interest) => {
+        const meta = INTEREST_STATUS_META[interest.status];
+        return (
+          <li key={interest.interest_id} className="matched-interest">
+            <span className="term-chip">{interest.title}</span>
+            <span className={meta.className}>{meta.label}</span>
+          </li>
+        );
+      })}
+    </ul>
+  );
+}
+
+function SentNotificationRow({ notification }: { notification: SentNotification }) {
+  return (
+    <tr>
+      <td className="sent-at-cell">
+        <time dateTime={notification.sent_at}>{formatSentAt(notification.sent_at)}</time>
+      </td>
+      <td>
+        <EditalCell url={notification.edital_url} />
+      </td>
+      <td>
+        <MatchedInterestsCell interests={notification.matched_interests} />
+      </td>
+    </tr>
+  );
+}
+
+export function SentNotificationsPanel() {
+  const [notifications, setNotifications] = useState<SentNotification[]>([]);
+  const [loading, setLoading] = useState<boolean>(true);
+  const [errorMessage, setErrorMessage] = useState<string | null>(null);
+
+  useEffect(() => {
+    let active = true;
+
+    fetchSentNotifications()
+      .then((data) => {
+        if (active) {
+          setNotifications(data.notifications);
+        }
+      })
+      .catch((err) => {
+        if (active) {
+          setErrorMessage(
+            getErrorMessage(err, "Não foi possível carregar as notificações enviadas."),
+          );
+        }
+      })
+      .finally(() => {
+        if (active) {
+          setLoading(false);
+        }
+      });
+
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  return (
+    <section className="card" aria-labelledby="sent-notifications-title">
+      <div className="section-header">
+        <h2 id="sent-notifications-title" className="panel-title">
+          Notificações enviadas
+        </h2>
+        <p className="panel-text">
+          Editais que já geraram uma notificação consolidada por e-mail para você.
+        </p>
+      </div>
+
+      {errorMessage && (
+        <div role="alert" className="alert alert-error">
+          {errorMessage}
+        </div>
+      )}
+
+      {loading ? (
+        <p className="loading-state" aria-live="polite">
+          Carregando notificações enviadas...
+        </p>
+      ) : errorMessage ? null : notifications.length === 0 ? (
+        <div className="empty-state" aria-live="polite">
+          <h3 className="empty-state-title">Nenhuma notificação enviada</h3>
+          <p className="panel-text">
+            Quando um Edital relevante for enviado por e-mail, ele aparecerá aqui.
+          </p>
+        </div>
+      ) : (
+        <div className="table-wrapper">
+          <table className="users-table sent-notifications-table">
+            <caption className="sr-only">Editais enviados por e-mail</caption>
+            <thead>
+              <tr>
+                <th scope="col">Enviado em</th>
+                <th scope="col">Edital</th>
+                <th scope="col">Interesses relacionados</th>
+              </tr>
+            </thead>
+            <tbody>
+              {notifications.map((notification) => (
+                <SentNotificationRow key={notification.id} notification={notification} />
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </section>
+  );
+}
