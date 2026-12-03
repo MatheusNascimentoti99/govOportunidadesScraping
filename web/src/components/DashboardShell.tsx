@@ -1,4 +1,5 @@
 import Link from "next/link";
+import { useState } from "react";
 import type { AuthenticatedUser } from "@/lib/auth-api";
 import { InterestsPanel } from "./InterestsPanel";
 import { PageShell } from "./PageShell";
@@ -18,6 +19,8 @@ export function DashboardShell({
   errorMessage,
   onLogout,
 }: DashboardShellProps) {
+  const [notificationsRefreshKey, setNotificationsRefreshKey] = useState<number>(0);
+
   return (
     <PageShell>
       <TopBar subtitle="Monitoramento inteligente de editais">
@@ -53,8 +56,8 @@ export function DashboardShell({
         </div>
 
         <div className="dashboard-stack">
-          <InterestsPanel />
-          <SentNotificationsPanel />
+          <InterestsPanel onMutated={() => setNotificationsRefreshKey((key) => key + 1)} />
+          <SentNotificationsPanel refreshKey={notificationsRefreshKey} />
 
           {user.role === "admin" && (
             <section className="card" aria-labelledby="admin-shortcut-title">

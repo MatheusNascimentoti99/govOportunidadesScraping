@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { ApiError } from "@/lib/auth-api";
 import {
   NOTIFICATIONS_PAGE_SIZE,
@@ -124,7 +124,15 @@ interface NotificationsPageState {
   offset: number;
 }
 
-export function SentNotificationsPanel() {
+interface SentNotificationsPanelProps {
+  /**
+   * Incrementar quando o Usuário realiza uma mutação bem-sucedida nos Interesses,
+   * para que o histórico de Editais enviados refaça a busca da página atual.
+   */
+  refreshKey?: number;
+}
+
+export function SentNotificationsPanel({ refreshKey = 0 }: SentNotificationsPanelProps) {
   const [offset, setOffset] = useState<number>(0);
   const [reloadNonce, setReloadNonce] = useState<number>(0);
   const [page, setPage] = useState<NotificationsPageState>({
@@ -135,10 +143,13 @@ export function SentNotificationsPanel() {
   });
   const [loading, setLoading] = useState<boolean>(true);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const skipPageBackoffRef = useRef<boolean>(false);
 
   useEffect(() => {
     let active = true;
     const controller = new AbortController();
+
+    setLoading(true);
 
     fetchSentNotifications({
       limit: NOTIFICATIONS_PAGE_SIZE,
@@ -146,6 +157,10 @@ export function SentNotificationsPanel() {
       signal: controller.signal,
     })
       .then((data) => {
+        if (data.notifications.length === 0 && offset > 0 && !skipPageBackoffRef.current) {
+          setOffset((prev) => Math.max(0, prev - NOTIFICATIONS_PAGE_SIZE));
+          return;
+        }
         if (active) {
           setPage({
             notifications: data.notifications,
@@ -163,6 +178,7 @@ export function SentNotificationsPanel() {
         }
       })
       .finally(() => {
+        skipPageBackoffRef.current = false;
         if (active) {
           setLoading(false);
         }
@@ -172,20 +188,24 @@ export function SentNotificationsPanel() {
       active = false;
       controller.abort();
     };
-  }, [offset, reloadNonce]);
+  }, [offset, reloadNonce, refreshKey]);
 
   function handlePreviousPage() {
     if (loading || offset === 0) return;
     setErrorMessage(null);
     setLoading(true);
+    skipPageBackoffRef.current = true;
     setOffset((prev) => Math.max(0, prev - NOTIFICATIONS_PAGE_SIZE));
+    setPage((prev) => ({ ...prev, notifications: [] }));
   }
 
   function handleNextPage() {
     if (loading || page.offset + page.limit >= page.total) return;
     setErrorMessage(null);
     setLoading(true);
+    skipPageBackoffRef.current = true;
     setOffset((prev) => prev + NOTIFICATIONS_PAGE_SIZE);
+    setPage((prev) => ({ ...prev, notifications: [] }));
   }
 
   function handleRetry() {
@@ -215,7 +235,7 @@ export function SentNotificationsPanel() {
         </p>
       </div>
 
-      {errorMessage && (
+      {errorMessage && !loading && (
         <div role="alert" className="alert alert-error">
           {errorMessage}
         </div>
@@ -225,7 +245,7 @@ export function SentNotificationsPanel() {
         <p className="loading-state" aria-live="polite">
           Carregando notificações enviadas...
         </p>
-      ) : errorMessage ? (
+      ) : errorMessage && page.notifications.length === 0 ? (
         <div className="panel-actions pagination-error-actions">
           <button type="button" className="btn btn-secondary btn-sm" onClick={handleRetry}>
             Tentar novamente
@@ -240,16 +260,23 @@ export function SentNotificationsPanel() {
             </button>
           )}
         </div>
-      ) : page.total === 0 ? (
-        <div className="empty-state" aria-live="polite">
-          <h3 className="empty-state-title">Nenhuma notificação enviada</h3>
-          <p className="panel-text">
-            Quando um Edital relevante for enviado por e-mail, ele aparecerá aqui.
-          </p>
-        </div>
       ) : (
         <>
-          {page.notifications.length === 0 ? (
+          {errorMessage && (
+            <div className="panel-actions pagination-error-actions">
+              <button type="button" className="btn btn-secondary btn-sm" onClick={handleRetry}>
+                Tentar novamente
+              </button>
+            </div>
+          )}
+          {page.total === 0 ? (
+            <div className="empty-state" aria-live="polite">
+              <h3 className="empty-state-title">Nenhuma notificação enviada</h3>
+              <p className="panel-text">
+                Quando um Edital relevante for enviado por e-mail, ele aparecerá aqui.
+              </p>
+            </div>
+          ) : page.notifications.length === 0 ? (
             <div className="empty-state" aria-live="polite">
               <h3 className="empty-state-title">Nenhum edital nesta página</h3>
               <p className="panel-text">
@@ -276,29 +303,31 @@ export function SentNotificationsPanel() {
             </div>
           )}
 
-          <nav className="pagination-bar" aria-label="Paginação das notificações enviadas">
-            <p className="pagination-summary" aria-live="polite">
-              {rangeSummary}
-            </p>
-            <div className="pagination-actions">
-              <button
-                type="button"
-                className="btn btn-secondary btn-sm"
-                disabled={!hasPrevious}
-                onClick={handlePreviousPage}
-              >
-                Anterior
-              </button>
-              <button
-                type="button"
-                className="btn btn-secondary btn-sm"
-                disabled={!hasNext}
-                onClick={handleNextPage}
-              >
-                Próxima
-              </button>
-            </div>
-          </nav>
+          {page.total > 0 && (
+            <nav className="pagination-bar" aria-label="Paginação das notificações enviadas">
+              <p className="pagination-summary" aria-live="polite">
+                {rangeSummary}
+              </p>
+              <div className="pagination-actions">
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-sm"
+                  disabled={!hasPrevious}
+                  onClick={handlePreviousPage}
+                >
+                  Anterior
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-sm"
+                  disabled={!hasNext}
+                  onClick={handleNextPage}
+                >
+                  Próxima
+                </button>
+              </div>
+            </nav>
+          )}
         </>
       )}
     </section>

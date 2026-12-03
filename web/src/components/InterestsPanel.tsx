@@ -15,6 +15,15 @@ import {
 } from "@/lib/interests-api";
 import { InterestForm } from "./InterestForm";
 
+interface InterestsPanelProps {
+  /**
+   * Callback opcional acionado após uma mutação bem-sucedida (criar, editar,
+   * pausar, reativar ou excluir) para que o painel de histórico de Editais
+   * enviados possa refazer a busca.
+   */
+  onMutated?: () => void;
+}
+
 type InterestStatusAction = "pause" | "reactivate";
 type FormMode = { mode: "closed" } | { mode: "create" } | { mode: "edit"; interest: Interest };
 
@@ -46,7 +55,7 @@ function getErrorMessage(err: unknown, fallback = DEFAULT_COMM_ERROR): string {
   return err instanceof ApiError ? err.message : fallback;
 }
 
-export function InterestsPanel() {
+export function InterestsPanel({ onMutated }: InterestsPanelProps) {
   const [interests, setInterests] = useState<Interest[]>([]);
   const [loading, setLoading] = useState<boolean>(true);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
@@ -113,6 +122,7 @@ export function InterestsPanel() {
         setInterests((prev) => [created, ...prev]);
         setFeedbackMessage(`Interesse "${created.title}" criado com sucesso.`);
       }
+      onMutated?.();
       closeForm();
     } catch (err) {
       setErrorMessage(getErrorMessage(err));
@@ -131,6 +141,7 @@ export function InterestsPanel() {
       const updated = await config.execute(item.id);
       setInterests((prev) => prev.map((entry) => (entry.id === updated.id ? updated : entry)));
       setFeedbackMessage(config.successMessage(updated.title));
+      onMutated?.();
     } catch (err) {
       setErrorMessage(getErrorMessage(err));
     } finally {
@@ -150,6 +161,7 @@ export function InterestsPanel() {
       }
       setConfirmDeleteId(null);
       setFeedbackMessage(`Interesse "${item.title}" excluído com sucesso.`);
+      onMutated?.();
     } catch (err) {
       setErrorMessage(getErrorMessage(err));
     } finally {
