@@ -3,6 +3,7 @@
 import { useEffect, useState } from "react";
 import { ApiError } from "@/lib/auth-api";
 import {
+  NOTIFICATIONS_PAGE_SIZE,
   fetchSentNotifications,
   type MatchedNotificationInterest,
   type SentNotification,
@@ -10,6 +11,8 @@ import {
 import type { InterestStatus } from "@/lib/interests-api";
 
 const DEFAULT_COMM_ERROR = "Erro de comunicação com o servidor. Tente novamente.";
+
+const NUMBER_FORMATTER = new Intl.NumberFormat("pt-BR");
 
 const INTEREST_STATUS_META: Record<InterestStatus, { label: string; className: string }> = {
   active: { label: "Ativo", className: "status-badge status-approved" },
@@ -148,18 +151,42 @@ function SentNotificationRow({ notification }: { notification: SentNotification 
   );
 }
 
+interface NotificationsPageState {
+  notifications: SentNotification[];
+  total: number;
+  limit: number;
+  offset: number;
+}
+
 export function SentNotificationsPanel() {
-  const [notifications, setNotifications] = useState<SentNotification[]>([]);
+  const [offset, setOffset] = useState<number>(0);
+  const [reloadNonce, setReloadNonce] = useState<number>(0);
+  const [page, setPage] = useState<NotificationsPageState>({
+    notifications: [],
+    total: 0,
+    limit: NOTIFICATIONS_PAGE_SIZE,
+    offset: 0,
+  });
   const [loading, setLoading] = useState<boolean>(true);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
   useEffect(() => {
     let active = true;
+    const controller = new AbortController();
 
-    fetchSentNotifications()
+    fetchSentNotifications({
+      limit: NOTIFICATIONS_PAGE_SIZE,
+      offset,
+      signal: controller.signal,
+    })
       .then((data) => {
         if (active) {
-          setNotifications(data.notifications);
+          setPage({
+            notifications: data.notifications,
+            total: data.total,
+            limit: data.limit ?? NOTIFICATIONS_PAGE_SIZE,
+            offset: data.offset ?? offset,
+          });
         }
       })
       .catch((err) => {
@@ -177,11 +204,42 @@ export function SentNotificationsPanel() {
 
     return () => {
       active = false;
+      controller.abort();
     };
-  }, []);
+  }, [offset, reloadNonce]);
+
+  function handlePreviousPage() {
+    if (loading || offset === 0) return;
+    setErrorMessage(null);
+    setLoading(true);
+    setOffset((prev) => Math.max(0, prev - NOTIFICATIONS_PAGE_SIZE));
+  }
+
+  function handleNextPage() {
+    if (loading || page.offset + page.limit >= page.total) return;
+    setErrorMessage(null);
+    setLoading(true);
+    setOffset((prev) => prev + NOTIFICATIONS_PAGE_SIZE);
+  }
+
+  function handleRetry() {
+    if (loading) return;
+    setErrorMessage(null);
+    setLoading(true);
+    setReloadNonce((prev) => prev + 1);
+  }
+
+  const hasPrevious = page.offset > 0;
+  const hasNext = page.offset + page.limit < page.total;
+  const rangeSummary =
+    page.notifications.length > 0
+      ? `Exibindo ${NUMBER_FORMATTER.format(page.offset + 1)}–${NUMBER_FORMATTER.format(
+          page.offset + page.notifications.length,
+        )} de ${NUMBER_FORMATTER.format(page.total)}`
+      : `Exibindo 0 de ${NUMBER_FORMATTER.format(page.total)}`;
 
   return (
-    <section className="card" aria-labelledby="sent-notifications-title">
+    <section className="card" aria-labelledby="sent-notifications-title" aria-busy={loading}>
       <div className="section-header">
         <h2 id="sent-notifications-title" className="panel-title">
           Notificações enviadas
@@ -201,7 +259,22 @@ export function SentNotificationsPanel() {
         <p className="loading-state" aria-live="polite">
           Carregando notificações enviadas...
         </p>
-      ) : errorMessage ? null : notifications.length === 0 ? (
+      ) : errorMessage ? (
+        <div className="panel-actions pagination-error-actions">
+          <button type="button" className="btn btn-secondary btn-sm" onClick={handleRetry}>
+            Tentar novamente
+          </button>
+          {offset > 0 && (
+            <button
+              type="button"
+              className="btn btn-secondary btn-sm"
+              onClick={handlePreviousPage}
+            >
+              Anterior
+            </button>
+          )}
+        </div>
+      ) : page.total === 0 ? (
         <div className="empty-state" aria-live="polite">
           <h3 className="empty-state-title">Nenhuma notificação enviada</h3>
           <p className="panel-text">
@@ -209,23 +282,58 @@ export function SentNotificationsPanel() {
           </p>
         </div>
       ) : (
-        <div className="table-wrapper">
-          <table className="users-table sent-notifications-table">
-            <caption className="sr-only">Editais enviados por e-mail</caption>
-            <thead>
-              <tr>
-                <th scope="col">Enviado em</th>
-                <th scope="col">Edital</th>
-                <th scope="col">Interesses relacionados</th>
-              </tr>
-            </thead>
-            <tbody>
-              {notifications.map((notification) => (
-                <SentNotificationRow key={notification.id} notification={notification} />
-              ))}
-            </tbody>
-          </table>
-        </div>
+        <>
+          {page.notifications.length === 0 ? (
+            <div className="empty-state" aria-live="polite">
+              <h3 className="empty-state-title">Nenhum edital nesta página</h3>
+              <p className="panel-text">
+                Volte para a página anterior para ver as notificações disponíveis.
+              </p>
+            </div>
+          ) : (
+            <div className="table-wrapper">
+              <table className="users-table sent-notifications-table">
+                <caption className="sr-only">Editais enviados por e-mail</caption>
+                <thead>
+                  <tr>
+                    <th scope="col">Enviado em</th>
+                    <th scope="col">Edital</th>
+                    <th scope="col">Interesses relacionados</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {page.notifications.map((notification) => (
+                    <SentNotificationRow key={notification.id} notification={notification} />
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+
+          <nav className="pagination-bar" aria-label="Paginação das notificações enviadas">
+            <p className="pagination-summary" aria-live="polite">
+              {rangeSummary}
+            </p>
+            <div className="pagination-actions">
+              <button
+                type="button"
+                className="btn btn-secondary btn-sm"
+                disabled={!hasPrevious}
+                onClick={handlePreviousPage}
+              >
+                Anterior
+              </button>
+              <button
+                type="button"
+                className="btn btn-secondary btn-sm"
+                disabled={!hasNext}
+                onClick={handleNextPage}
+              >
+                Próxima
+              </button>
+            </div>
+          </nav>
+        </>
       )}
     </section>
   );
