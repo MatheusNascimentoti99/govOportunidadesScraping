@@ -151,13 +151,16 @@ export function SentNotificationsPanel({ refreshKey = 0 }: SentNotificationsPane
 
     setLoading(true);
 
+    const shouldBackoffFromEmptyPage = !skipPageBackoffRef.current;
+
     fetchSentNotifications({
       limit: NOTIFICATIONS_PAGE_SIZE,
       offset,
       signal: controller.signal,
     })
       .then((data) => {
-        if (data.notifications.length === 0 && offset > 0 && !skipPageBackoffRef.current) {
+        setErrorMessage(null);
+        if (data.notifications.length === 0 && offset > 0 && shouldBackoffFromEmptyPage) {
           setOffset((prev) => Math.max(0, prev - NOTIFICATIONS_PAGE_SIZE));
           return;
         }

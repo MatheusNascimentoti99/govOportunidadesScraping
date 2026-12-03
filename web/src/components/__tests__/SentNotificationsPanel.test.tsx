@@ -555,4 +555,38 @@ describe("SentNotificationsPanel — Sincronização do histórico com alteraç�
     expect(screen.queryByText(/carregando notificações enviadas/i)).not.toBeInTheDocument();
     expect(screen.getByRole("button", { name: /tentar novamente/i })).toBeInTheDocument();
   });
+
+  it("limpa o erro exibido quando um refresh posterior é bem-sucedido", async () => {
+    let refreshAttempts = 0;
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = String(input);
+      if (String(input) === "/api/notifications?limit=20&offset=0") {
+        refreshAttempts += 1;
+        if (refreshAttempts === 2) {
+          return jsonResponse({ detail: "Falha temporária ao atualizar o histórico." }, 503);
+        }
+        return jsonResponse({
+          notifications: SAMPLE_NOTIFICATIONS,
+          total: 3,
+          limit: 20,
+          offset: 0,
+        });
+      }
+      throw new Error(`Chamada inesperada: ${String(input)}`);
+    });
+
+    const view = render(<SentNotificationsPanel refreshKey={0} />);
+
+    expect(await screen.findByText("Edital #7415")).toBeInTheDocument();
+
+    view.rerender(<SentNotificationsPanel refreshKey={1} />);
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(/falha temporária/i);
+
+    view.rerender(<SentNotificationsPanel refreshKey={2} />);
+
+    expect(await screen.findByText("Edital #7415")).toBeInTheDocument();
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    expect(screen.getByText("Exibindo 1–3 de 3")).toBeInTheDocument();
+  });
 });
