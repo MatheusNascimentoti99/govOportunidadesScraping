@@ -65,14 +65,13 @@ DOWNLOAD_DELAY = 2
 # Configure item pipelines
 # See https://docs.scrapy.org/en/latest/topics/item-pipeline.html
 ITEM_PIPELINES = {
-    # Avaliação de Relevância em duas etapas (triagem por termos + julgamento semântico via OpenRouter)
+    # Avaliação de Relevância em duas etapas (triagem local + julgamento semântico via API interna)
     "govoportunidades.pipelines.RelevanceEvaluationPipeline": 300,
 
     # Notificação consolidada por (Usuário, Edital) via API interna
     "govoportunidades.pipelines.ConsolidatedNotificationPipeline": 350,
 
     # Pipelines legados / alternativos:
-    # "govoportunidades.pipelines.OpenRouterResumePipeline": 250,
     # "govoportunidades.pipelines.NotificationDedupPipeline": 150,
     # "govoportunidades.pipelines.SQLitePipeline": 200,
     # "govoportunidades.pipelines.NotificationPipeline": 300,
@@ -120,10 +119,9 @@ KEY_WORDS = os.getenv("SCRAPY_KEY_WORDS", "").split(",")
 # Path to the SQLite database file
 EDITAIS_DB_PATH = os.getenv("EDITAIS_DB_PATH", "editais.db")
 
-# OpenRouter API settings for edital relevance evaluation and summarization
-OPENROUTER_API_KEY = os.getenv("OPENROUTER_API_KEY", "").strip()
-OPENROUTER_MODEL = os.getenv("OPENROUTER_MODEL", "deepseek/deepseek-chat-v3-0324:free").strip()
-OPENROUTER_MAX_TEXT_LENGTH = int(os.getenv("OPENROUTER_MAX_TEXT_LENGTH", "4000"))
+# Crawler Scrapy – recorte de contexto e tamanho dos lotes da Etapa 2 (sem IA no crawler)
+EDITAL_MAX_TEXT_LENGTH = int(os.getenv("EDITAL_MAX_TEXT_LENGTH", "4000"))
+RELEVANCE_EVAL_BATCH_SIZE = int(os.getenv("RELEVANCE_EVAL_BATCH_SIZE", "5"))
 
 # API FastAPI (Vercel) – configurações para pipelines internos (Avaliação de Relevância e Notificação)
 API_BASE_URL = os.getenv("API_BASE_URL", "").strip()
