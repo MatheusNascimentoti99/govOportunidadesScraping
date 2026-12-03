@@ -84,17 +84,41 @@ function MatchedInterestsCell({ interests }: { interests: MatchedNotificationInt
   }
 
   return (
-    <ul className="matched-interests" aria-label="Interesses relacionados">
-      {interests.map((interest) => {
-        const meta = INTEREST_STATUS_META[interest.status];
-        return (
-          <li key={interest.interest_id} className="matched-interest">
-            <span className="term-chip">{interest.title}</span>
-            <span className={meta.className}>{meta.label}</span>
-          </li>
-        );
-      })}
-    </ul>
+    <div className="matched-interests-cell">
+      <ul className="matched-interests" aria-label="Interesses relacionados">
+        {interests.map((interest) => {
+          const meta = INTEREST_STATUS_META[interest.status];
+          return (
+            <li key={interest.interest_id} className="matched-interest">
+              <span className="term-chip">{interest.title}</span>
+              <span className={meta.className}>{meta.label}</span>
+            </li>
+          );
+        })}
+      </ul>
+      <details className="justifications-disclosure">
+        <summary className="justifications-summary">
+          {`Ver justificativas (${interests.length})`}
+        </summary>
+        <ul className="justifications-list" aria-label="Justificativas da IA">
+          {interests.map((interest) => {
+            const justification = interest.justification.trim();
+            return (
+              <li key={interest.interest_id} className="justification-item">
+                <strong className="justification-interest-title">{interest.title}</strong>
+                {justification ? (
+                  <p className="justification-text">{justification}</p>
+                ) : (
+                  <p className="muted-action justification-empty">
+                    Sem justificativa registrada.
+                  </p>
+                )}
+              </li>
+            );
+          })}
+        </ul>
+      </details>
+    </div>
   );
 }
 
