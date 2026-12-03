@@ -598,3 +598,160 @@ describe("SentNotificationsPanel — Histórico de Editais enviados", () => {
     expect(window.location.href).toBe(initialHref);
   });
 });
+
+describe("SentNotificationsPanel — Sincronização do histórico com alterações de Interesses", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it("refaz a busca da página atual do histórico quando um refresh é sinalizado", async () => {
+    const user = userEvent.setup();
+    const allItems = makeNotifications(45);
+    const requestedUrls: string[] = [];
+
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = String(input);
+      requestedUrls.push(url);
+      const parsed = new URL(url, "http://localhost");
+      const limit = Number(parsed.searchParams.get("limit"));
+      const offset = Number(parsed.searchParams.get("offset"));
+      return jsonResponse({
+        notifications: allItems.slice(offset, offset + limit),
+        total: allItems.length,
+        limit,
+        offset,
+      });
+    });
+
+    const view = render(<SentNotificationsPanel refreshKey={0} />);
+
+    expect(await screen.findByText("Exibindo 1–20 de 45")).toBeInTheDocument();
+
+    // Navega para a página 2 antes de sinalizar o refresh.
+    await user.click(screen.getByRole("button", { name: /^próxima$/i }));
+    expect(await screen.findByText("Exibindo 21–40 de 45")).toBeInTheDocument();
+
+    view.rerender(<SentNotificationsPanel refreshKey={1} />);
+
+    // O refresh deve refazer a busca na página atual (offset 20), não na página 0.
+    expect(await screen.findByText("Exibindo 21–40 de 45")).toBeInTheDocument();
+    expect(requestedUrls).toEqual([
+      "/api/notifications?limit=20&offset=0",
+      "/api/notifications?limit=20&offset=20",
+      "/api/notifications?limit=20&offset=20",
+    ]);
+  });
+
+  it("recua para a página anterior quando a página atual fica vazia após o refresh", async () => {
+    const user = userEvent.setup();
+    const allItems = makeNotifications(45);
+    const requestedUrls: string[] = [];
+    let emptyForOffset: number | null = null;
+
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = String(input);
+      requestedUrls.push(url);
+      const parsed = new URL(url, "http://localhost");
+      const limit = Number(parsed.searchParams.get("limit"));
+      const offset = Number(parsed.searchParams.get("offset"));
+      const shouldBeEmpty = emptyForOffset === offset;
+      if (shouldBeEmpty) {
+        emptyForOffset = null;
+      }
+      return jsonResponse({
+        notifications: shouldBeEmpty ? [] : allItems.slice(offset, offset + limit),
+        total: allItems.length,
+        limit,
+        offset,
+      });
+    });
+
+    const view = render(<SentNotificationsPanel refreshKey={0} />);
+
+    expect(await screen.findByText("Exibindo 1–20 de 45")).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: /^próxima$/i }));
+    expect(await screen.findByText("Exibindo 21–40 de 45")).toBeInTheDocument();
+
+    // Refresh sinalizado (ex.: após mutação de Interesse) e o backend responde vazio.
+    emptyForOffset = 20;
+    view.rerender(<SentNotificationsPanel refreshKey={1} />);
+
+    // A página atual ficou vazia: o histórico deve recuar para a página anterior.
+    expect(await screen.findByText("Exibindo 1–20 de 45")).toBeInTheDocument();
+    expect(requestedUrls).toEqual([
+      "/api/notifications?limit=20&offset=0",
+      "/api/notifications?limit=20&offset=20",
+      "/api/notifications?limit=20&offset=20",
+      "/api/notifications?limit=20&offset=0",
+    ]);
+  });
+
+  it("mantém a lista exibida e mostra erro não bloqueante quando o refresh falha", async () => {
+    let refreshAttempts = 0;
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = String(input);
+      if (String(input) === "/api/notifications?limit=20&offset=0") {
+        refreshAttempts += 1;
+        if (refreshAttempts > 1) {
+          return jsonResponse({ detail: "Falha temporária ao atualizar o histórico." }, 503);
+        }
+        return jsonResponse({
+          notifications: SAMPLE_NOTIFICATIONS,
+          total: 3,
+          limit: 20,
+          offset: 0,
+        });
+      }
+      throw new Error(`Chamada inesperada: ${String(input)}`);
+    });
+
+    const view = render(<SentNotificationsPanel refreshKey={0} />);
+
+    expect(await screen.findByText("Edital #7415")).toBeInTheDocument();
+    expect(screen.getByText("Exibindo 1–3 de 3")).toBeInTheDocument();
+
+    view.rerender(<SentNotificationsPanel refreshKey={1} />);
+
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent(/falha temporária/i);
+    expect(screen.getByText("Edital #7415")).toBeInTheDocument();
+    expect(screen.getByText("Exibindo 1–3 de 3")).toBeInTheDocument();
+    expect(screen.queryByText(/carregando notificações enviadas/i)).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /tentar novamente/i })).toBeInTheDocument();
+  });
+
+  it("limpa o erro exibido quando um refresh posterior é bem-sucedido", async () => {
+    let refreshAttempts = 0;
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = String(input);
+      if (String(input) === "/api/notifications?limit=20&offset=0") {
+        refreshAttempts += 1;
+        if (refreshAttempts === 2) {
+          return jsonResponse({ detail: "Falha temporária ao atualizar o histórico." }, 503);
+        }
+        return jsonResponse({
+          notifications: SAMPLE_NOTIFICATIONS,
+          total: 3,
+          limit: 20,
+          offset: 0,
+        });
+      }
+      throw new Error(`Chamada inesperada: ${String(input)}`);
+    });
+
+    const view = render(<SentNotificationsPanel refreshKey={0} />);
+
+    expect(await screen.findByText("Edital #7415")).toBeInTheDocument();
+
+    view.rerender(<SentNotificationsPanel refreshKey={1} />);
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(/falha temporária/i);
+
+    view.rerender(<SentNotificationsPanel refreshKey={2} />);
+
+    expect(await screen.findByText("Edital #7415")).toBeInTheDocument();
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    expect(screen.getByText("Exibindo 1–3 de 3")).toBeInTheDocument();
+  });
+});

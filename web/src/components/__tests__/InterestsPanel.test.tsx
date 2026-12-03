@@ -507,5 +507,173 @@ describe("InterestsPanel — Exclusão permanente de Interesse", () => {
   });
 });
 
+describe("InterestsPanel — Sinalização de refresh do histórico após mutações", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it("sinaliza o refresh do histórico após criar Interesse com sucesso", async () => {
+    const user = userEvent.setup();
+    const onMutated = vi.fn();
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const url = String(input);
+      if (url === "/api/interests" && (!init?.method || init.method === "GET")) {
+        return jsonResponse({ interests: [], total: 0 });
+      }
+      if (url === "/api/interests" && init?.method === "POST") {
+        return jsonResponse(
+          {
+            id: 10,
+            title: "Segurança Cibernética",
+            description: "Editais de defesa cibernética e proteção de dados.",
+            triage_terms: ["cibersegurança", "lgpd"],
+            status: "active",
+            created_at: "2026-12-02T12:00:00Z",
+            updated_at: "2026-12-02T12:00:00Z",
+          },
+          201,
+        );
+      }
+      throw new Error(`Chamada inesperada: ${url}`);
+    });
+
+    render(<InterestsPanel onMutated={onMutated} />);
+
+    await user.click(await screen.findByRole("button", { name: /criar meu primeiro interesse/i }));
+    await user.type(screen.getByLabelText(/título/i), "Segurança Cibernética");
+    await user.type(
+      screen.getByLabelText(/descrição/i),
+      "Editais de defesa cibernética e proteção de dados.",
+    );
+    await user.click(screen.getByRole("button", { name: /criar interesse/i }));
+
+    expect(await screen.findByText("Segurança Cibernética")).toBeInTheDocument();
+    expect(screen.getByRole("status")).toHaveTextContent(/criado com sucesso/i);
+    expect(onMutated).toHaveBeenCalledTimes(1);
+  });
+
+  it("sinaliza o refresh do histórico após atualizar Interesse com sucesso", async () => {
+    const user = userEvent.setup();
+    const onMutated = vi.fn();
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const url = String(input);
+      if (url === "/api/interests" && (!init?.method || init.method === "GET")) {
+        return jsonResponse({ interests: [SAMPLE_INTERESTS[0]], total: 1 });
+      }
+      if (url === "/api/interests/1" && init?.method === "PUT") {
+        return jsonResponse({
+          ...SAMPLE_INTERESTS[0],
+          title: "IA e Dados Governamentais",
+          description: "Editais de IA, ciência de dados e governança digital.",
+          triage_terms: ["ia", "governança digital"],
+          updated_at: "2026-12-02T14:00:00Z",
+        });
+      }
+      throw new Error(`Chamada inesperada: ${url}`);
+    });
+
+    render(<InterestsPanel onMutated={onMutated} />);
+
+    const card = (await screen.findByText("Inteligência Artificial no Setor Público")).closest(
+      "article",
+    )!;
+    await user.click(within(card).getByRole("button", { name: /editar/i }));
+
+    await user.clear(screen.getByLabelText(/título/i));
+    await user.type(screen.getByLabelText(/título/i), "IA e Dados Governamentais");
+    await user.click(screen.getByRole("button", { name: /salvar alterações/i }));
+
+    expect(await screen.findByText("IA e Dados Governamentais")).toBeInTheDocument();
+    expect(screen.getByRole("status")).toHaveTextContent(/atualizado com sucesso/i);
+    expect(onMutated).toHaveBeenCalledTimes(1);
+  });
+
+  it("sinaliza o refresh do histórico após pausar e reativar Interesse com sucesso", async () => {
+    const user = userEvent.setup();
+    const onMutated = vi.fn();
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const url = String(input);
+      if (url === "/api/interests" && (!init?.method || init.method === "GET")) {
+        return jsonResponse({ interests: [SAMPLE_INTERESTS[0]], total: 1 });
+      }
+      if (url === "/api/interests/1/pause" && init?.method === "POST") {
+        return jsonResponse({ ...SAMPLE_INTERESTS[0], status: "paused" }, 200);
+      }
+      if (url === "/api/interests/1/reactivate" && init?.method === "POST") {
+        return jsonResponse({ ...SAMPLE_INTERESTS[0], status: "active" }, 200);
+      }
+      throw new Error(`Chamada inesperada: ${url}`);
+    });
+
+    render(<InterestsPanel onMutated={onMutated} />);
+
+    const card = (await screen.findByText("Inteligência Artificial no Setor Público")).closest(
+      "article",
+    )!;
+    await user.click(within(card).getByRole("button", { name: /^pausar$/i }));
+    expect(await within(card).findByText("Pausado")).toBeInTheDocument();
+    expect(screen.getByRole("status")).toHaveTextContent(/pausado com sucesso/i);
+    expect(onMutated).toHaveBeenCalledTimes(1);
+
+    await user.click(within(card).getByRole("button", { name: /^reativar$/i }));
+    expect(await within(card).findByText("Ativo")).toBeInTheDocument();
+    expect(screen.getByRole("status")).toHaveTextContent(/reativado com sucesso/i);
+    expect(onMutated).toHaveBeenCalledTimes(2);
+  });
+
+  it("sinaliza o refresh do histórico após excluir Interesse com sucesso", async () => {
+    const user = userEvent.setup();
+    const onMutated = vi.fn();
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const url = String(input);
+      if (url === "/api/interests" && (!init?.method || init.method === "GET")) {
+        return jsonResponse({ interests: SAMPLE_INTERESTS, total: 2 });
+      }
+      if (url === "/api/interests/1" && init?.method === "DELETE") {
+        return new Response(null, { status: 204 });
+      }
+      throw new Error(`Chamada inesperada: ${url}`);
+    });
+
+    render(<InterestsPanel onMutated={onMutated} />);
+
+    const card = (await screen.findByText("Inteligência Artificial no Setor Público")).closest(
+      "article",
+    )!;
+    await user.click(within(card).getByRole("button", { name: /^excluir$/i }));
+    await user.click(within(card).getByRole("button", { name: /confirmar exclusão/i }));
+
+    expect(await screen.findByRole("status")).toHaveTextContent(/excluído com sucesso/i);
+    expect(onMutated).toHaveBeenCalledTimes(1);
+  });
+
+  it("não sinaliza o refresh do histórico quando a mutação falha", async () => {
+    const user = userEvent.setup();
+    const onMutated = vi.fn();
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const url = String(input);
+      if (url === "/api/interests" && (!init?.method || init.method === "GET")) {
+        return jsonResponse({ interests: SAMPLE_INTERESTS, total: 2 });
+      }
+      if (url === "/api/interests/1" && init?.method === "DELETE") {
+        return jsonResponse({ detail: "Interesse não encontrado." }, 404);
+      }
+      throw new Error(`Chamada inesperada: ${url}`);
+    });
+
+    render(<InterestsPanel onMutated={onMutated} />);
+
+    const card = (await screen.findByText("Inteligência Artificial no Setor Público")).closest(
+      "article",
+    )!;
+    await user.click(within(card).getByRole("button", { name: /^excluir$/i }));
+    await user.click(within(card).getByRole("button", { name: /confirmar exclusão/i }));
+
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent(/interesse não encontrado/i);
+    expect(onMutated).not.toHaveBeenCalled();
+  });
+});
+
 
 
