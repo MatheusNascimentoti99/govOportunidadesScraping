@@ -11,6 +11,7 @@ from .auth_routes import auth_router
 from .interest_routes import interests_router
 from .internal_relevance_routes import internal_relevance_router
 from .models import get_db
+from .notification_routes import notifications_router
 from .routes import router
 from .settings import get_admin_email, get_admin_password, get_frontend_url
 
@@ -61,6 +62,10 @@ tags_metadata = [
         "description": "Endpoint protegido por API Key para envio consolidado de notificações por e-mail com deduplicação.",
     },
     {
+        "name": "Notificações",
+        "description": "Histórico das Notificações consolidadas já enviadas ao Usuário autenticado.",
+    },
+    {
         "name": "Sistema",
         "description": "Monitoramento de integridade e disponibilidade da API.",
     },
@@ -97,6 +102,7 @@ app.add_middleware(
 
 app.include_router(auth_router)
 app.include_router(interests_router)
+app.include_router(notifications_router)
 app.include_router(admin_router)
 app.include_router(internal_relevance_router)
 app.include_router(router)

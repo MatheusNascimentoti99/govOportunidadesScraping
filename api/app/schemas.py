@@ -683,6 +683,71 @@ class NotificationSendResponse(BaseModel):
 
 
 # ─────────────────────────────────────────────────────────────────────────────
+# Histórico de Notificações do Usuário
+# ─────────────────────────────────────────────────────────────────────────────
+
+class MatchedNotificationInterest(BaseModel):
+    """Interesse que motivou o envio de uma Notificação consolidada."""
+    interest_id: int = Field(
+        ...,
+        ge=1,
+        description="Identificador do Interesse que casou com o Edital.",
+        examples=[10],
+    )
+    title: str = Field(
+        ...,
+        description="Título atual do Interesse.",
+        examples=["Inteligência Artificial no Setor Público"],
+    )
+    status: InterestStatus = Field(
+        ...,
+        description="Status atual do Interesse ('active' ou 'paused').",
+        examples=["active"],
+    )
+    justification: str = Field(
+        default="",
+        description="Justificativa da Avaliação de Relevância considerada para o envio.",
+        examples=["O Edital prevê contratação de projetos de IA aplicada à gestão pública."],
+    )
+
+
+class SentNotificationItem(BaseModel):
+    """Notificação consolidada já enviada por e-mail para o Usuário."""
+    id: int = Field(..., examples=[1])
+    edital_url: str = Field(
+        ...,
+        description="URL completa do Edital enviado.",
+        examples=["https://oportunidades.sigepe.gov.br/oportunidades-portal/api/html/7415"],
+    )
+    sent_at: datetime = Field(
+        ...,
+        description="Data e hora do envio da Notificação em ISO 8601 UTC.",
+    )
+    matched_interests: List[MatchedNotificationInterest] = Field(
+        ...,
+        description="Interesses que motivaram o envio, deduplicados por Interesse.",
+    )
+
+    @field_validator("sent_at")
+    @classmethod
+    def normalize_sent_at_utc(cls, value: datetime) -> datetime:
+        return normalize_datetime_utc(value)
+
+
+class SentNotificationsListResponse(BaseModel):
+    """Histórico de Notificações consolidadas do Usuário autenticado."""
+    notifications: List[SentNotificationItem] = Field(
+        ...,
+        description="Notificações enviadas ao Usuário, da mais recente para a mais antiga.",
+    )
+    total: int = Field(
+        ...,
+        description="Total de Notificações enviadas ao Usuário.",
+        examples=[1],
+    )
+
+
+# ─────────────────────────────────────────────────────────────────────────────
 # Sistema / Health
 # ─────────────────────────────────────────────────────────────────────────────
 

@@ -541,6 +541,70 @@ class FakeUsersCursor:
                     return
             return
 
+        if sql_upper.startswith("SELECT COUNT(*) FROM NOTIFICATIONS WHERE USER_ID = %S"):
+            user_id = params[0]
+            total = sum(
+                1 for n in self._store.notifications if n["user_id"] == user_id
+            )
+            self._result = [(total,)]
+            return
+
+        if sql_upper.startswith("SELECT N.ID, N.EDITAL_URL, N.SENT_AT") and (
+            "FROM NOTIFICATIONS AS N" in sql_upper
+        ):
+            user_id = params[0]
+            rows: list[tuple[Any, ...]] = []
+            for notification in self._store.notifications:
+                if notification["user_id"] != user_id:
+                    continue
+                sent_at = _normalize_utc(notification["sent_at"])
+                matched: list[dict[str, Any]] = []
+                for interest in self._store.interests.values():
+                    if interest["user_id"] != user_id:
+                        continue
+                    evaluations = [
+                        ev
+                        for ev in self._store.relevance_evaluations
+                        if ev["edital_url"] == notification["edital_url"]
+                        and ev["interest_id"] == interest["id"]
+                        and ev["decision"] == "approved"
+                    ]
+                    if not evaluations:
+                        continue
+                    before_send = [
+                        ev
+                        for ev in evaluations
+                        if _normalize_utc(ev["evaluated_at"]) <= sent_at
+                    ]
+                    candidates = before_send or evaluations
+                    chosen = max(
+                        candidates,
+                        key=lambda ev: (_normalize_utc(ev["evaluated_at"]), ev["id"]),
+                    )
+                    matched.append(
+                        {
+                            "interest_id": interest["id"],
+                            "title": interest["title"],
+                            "status": interest["status"],
+                            "justification": chosen["justification"],
+                        }
+                    )
+                matched.sort(key=lambda item: (item["title"], item["interest_id"]))
+                rows.append(
+                    (
+                        notification["id"],
+                        notification["edital_url"],
+                        notification["sent_at"],
+                        matched,
+                    )
+                )
+            rows.sort(
+                key=lambda row: (_normalize_utc(row[2]), row[0]),
+                reverse=True,
+            )
+            self._result = rows
+            return
+
         if sql_upper.startswith(
             "INSERT INTO NOTIFICATIONS (USER_ID, EDITAL_URL) VALUES (%S, %S) ON CONFLICT (USER_ID, EDITAL_URL) DO NOTHING RETURNING ID"
         ):
