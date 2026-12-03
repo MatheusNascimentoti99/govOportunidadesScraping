@@ -1,15 +1,10 @@
 import type { NextConfig } from "next";
-
-const apiBaseUrl = (process.env.API_BASE_URL || "http://localhost:8000").replace(/\/+$/, "");
+import { buildApiRewrites } from "./src/lib/api-proxy-config";
 
 const nextConfig: NextConfig = {
+  poweredByHeader: false,
   async rewrites() {
-    return [
-      {
-        source: "/api/:path*",
-        destination: `${apiBaseUrl}/api/:path*`,
-      },
-    ];
+    return buildApiRewrites(process.env);
   },
 };
 

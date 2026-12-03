@@ -98,6 +98,9 @@ A documentação interativa completa com possibilidade de testes diretos pode se
 │   ├── pipelines.py                      # Pipelines de avaliação de relevância e notificação consolidada
 │   └── settings.py                       # Configurações do Scrapy
 ├── web/                                  # Interface web Next.js
+│   ├── next.config.ts                    # Proxy reverso /api/* para a API FastAPI
+│   ├── vercel.json                       # Configuração de deploy e cabeçalhos na Vercel
+│   └── .env.example                      # Exemplo de variáveis de ambiente do frontend
 ├── tests/                                # Bateria de testes automatizados (pytest)
 ├── scripts/
 │   └── run_crawl.sh                      # Script de execução para cron com locks e logs
@@ -169,6 +172,22 @@ scrapy crawl edital -O saida.json -L INFO
 python -m pytest
 ```
 
+### 7. Executando o Frontend Web (Next.js)
+
+```bash
+cd web
+cp .env.example .env.local
+npm install
+npm run dev
+```
+
+Acesse o painel local em `http://localhost:3000`. Para rodar os testes do frontend:
+
+```bash
+cd web
+npm test
+```
+
 ---
 
 ## ⚙️ Variáveis de Ambiente
@@ -180,7 +199,7 @@ python -m pytest
 | `ADMIN_EMAIL` | E-mail do Admin inicial provisionado no startup | `admin@exemplo.com` |
 | `ADMIN_PASSWORD` | Senha do Admin inicial provisionado no startup | `senha-admin-segura` |
 | `FRONTEND_URL` | URL pública do painel web (CORS e links em e-mails) | `https://seu-painel.vercel.app` |
-| `API_BASE_URL` | URL base da API (local ou produção) | `https://gov-oportunidades-scraping.vercel.app` |
+| `API_BASE_URL` | URL base da API usada pelo crawler e pelo proxy Next.js (`web/`) | `https://gov-oportunidades-scraping.vercel.app` |
 | `API_SECRET_KEY` | Chave secreta compartilhada para rotas internas (`X-API-Key`) | `gerar_chave_secreta_forte` |
 | `EDITAL_MAX_TEXT_LENGTH` | *(Crawler)* Limite de caracteres do recorte de contexto do Edital enviado à API | `4000` |
 | `RELEVANCE_EVAL_BATCH_SIZE` | *(Crawler)* Quantidade de Interesses por lote na Etapa 2 | `5` |
@@ -193,6 +212,52 @@ python -m pytest
 | `OPENROUTER_API_KEY` | *(API)* Chave de API da OpenRouter para avaliação semântica, termos e resumo — nunca lida pelo crawler | `sk-or-v1-...` |
 | `OPENROUTER_MODEL` | *(API)* Modelo de IA da OpenRouter | `deepseek/deepseek-chat-v3-0324:free` |
 | `OPENROUTER_MAX_TEXT_LENGTH` | *(API)* Limite defensivo de caracteres enviados ao LLM | `4000` |
+
+---
+
+## ▲ Deploy do Frontend (Next.js) na Vercel
+
+O frontend em `web/` deve ser publicado como um **projeto separado na Vercel**, mantendo o projeto da API FastAPI na raiz do repositório (`vercel.json`) inalterado.
+
+### 1. Criar o projeto do Frontend na Vercel
+
+1. No painel da Vercel, importe este mesmo repositório em **Add New > Project**.
+2. Em **Root Directory**, selecione `web`.
+3. Mantenha o preset **Next.js** (já definido em `web/vercel.json`) sem sobrescrever `Build Command` ou `Install Command`.
+4. Em **Environment Variables**, configure para Production e Preview:
+   - `API_BASE_URL`: URL pública da API FastAPI (ex.: `https://gov-oportunidades-scraping.vercel.app`), **sem barra final e sem `/api`**.
+
+> [!NOTE]
+> O arquivo `web/next.config.ts` faz proxy de `/api/:path*` para `${API_BASE_URL}/api/:path*` no mesmo domínio do frontend, permitindo que o cookie `HttpOnly` (`SameSite=Lax`) funcione sem problemas de CORS cross-site. Como o destino do rewrite é resolvido no build, sempre que alterar `API_BASE_URL` na Vercel é necessário acionar um novo deploy (Redeploy). Builds na Vercel falham imediatamente caso `API_BASE_URL` esteja ausente, inválida ou apontando para `localhost`.
+
+### 2. Atualizar o projeto da API (Backend) na Vercel
+
+No projeto da API FastAPI na Vercel, configure:
+- `FRONTEND_URL`: URL pública gerada para o projeto do frontend (ex.: `https://seu-painel.vercel.app`), usada para CORS e links nos e-mails enviados pelo sistema.
+- `COOKIE_SECURE`: deixe não definida (assume `true` automaticamente na Vercel) ou defina explicitamente como `true`.
+
+### 3. Deploy opcional via Vercel CLI
+
+```bash
+cd web
+npx vercel
+# Para publicar em produção:
+npx vercel --prod
+```
+
+### 4. Solução de problemas
+
+**`No Output Directory named "public" found after the Build completed`**
+
+Esse erro indica que a Vercel tratou o projeto como **Other** (site estático), e não como Next.js. Nesse preset a Vercel procura uma pasta `public/`, que não existe em um app Next.js (o build gera `.next/`). Confira no projeto do **frontend**:
+
+1. **Settings > General > Root Directory**: precisa ser `web` (não a raiz do repositório). A raiz contém apenas a API FastAPI.
+2. **Settings > General > Framework Preset**: precisa ser **Next.js**. Se estiver **Other**, selecione Next.js e salve.
+3. **Settings > General > Build Command** e **Install Command**: deixe em branco para usar os padrões (`next build` / `npm install`).
+4. **Settings > General > Output Directory**: deixe em branco. Para Next.js a Vercel usa `.next` automaticamente.
+5. Faça um novo **Redeploy** (deploys antigos mantêm a configuração antiga).
+
+O arquivo [`web/vercel.json`](web/vercel.json) já declara `"framework": "nextjs"`, que sobrescreve o Framework Preset do painel — desde que o **Root Directory** esteja em `web`, para que a Vercel leia esse arquivo. O projeto da API (raiz) não deve ser reutilizado para o frontend: são dois projetos Vercel separados.
 
 ---
 
