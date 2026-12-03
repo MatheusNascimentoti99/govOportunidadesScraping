@@ -160,16 +160,18 @@ export function InterestsPanel() {
   const formOpen = formState.mode !== "closed";
 
   return (
-    <section className="card" aria-label="Gestão de Interesses">
+    <section className="card" aria-labelledby="interests-title">
       <div className="section-header-row">
         <div>
-          <h2 className="panel-title">Seus Interesses</h2>
+          <h2 id="interests-title" className="panel-title">
+            Seus Interesses
+          </h2>
           <p className="panel-text">
             Gerencie seus tópicos de pesquisa, descrições em linguagem natural e termos de
             triagem para receber Notificações relevantes.
           </p>
         </div>
-        {!formOpen && (
+        {!formOpen && interests.length > 0 && (
           <button type="button" className="btn btn-primary" onClick={openCreateForm}>
             Novo interesse
           </button>
@@ -194,17 +196,27 @@ export function InterestsPanel() {
           initialInterest={formState.mode === "edit" ? formState.interest : null}
           saving={saving}
           onSubmit={handleFormSubmit}
-          onValidationError={setErrorMessage}
           onCancel={closeForm}
         />
       )}
 
       {loading ? (
-        <p className="loading-state">Carregando seus Interesses...</p>
-      ) : interests.length === 0 ? (
-        <p className="panel-text">
-          Nenhum Interesse cadastrado ainda. Clique em &ldquo;Novo interesse&rdquo; para começar.
+        <p className="loading-state" aria-live="polite">
+          Carregando seus Interesses...
         </p>
+      ) : interests.length === 0 ? (
+        !formOpen && (
+          <div className="empty-state" aria-live="polite">
+            <h3 className="empty-state-title">Nenhum interesse cadastrado</h3>
+            <p className="panel-text">
+              Os interesses definem quais editais você quer receber. Crie o primeiro para
+              começar a receber notificações.
+            </p>
+            <button type="button" className="btn btn-primary" onClick={openCreateForm}>
+              Criar meu primeiro interesse
+            </button>
+          </div>
+        )
       ) : (
         <div className="interests-list">
           {interests.map((item) => {
@@ -215,7 +227,9 @@ export function InterestsPanel() {
             return (
               <article key={item.id} className="interest-card">
                 <div className="interest-card-header">
-                  <h3 className="interest-title">{item.title}</h3>
+                  <h3 id={`interest-title-${item.id}`} className="interest-title">
+                    {item.title}
+                  </h3>
                   <span className={meta.className}>{meta.label}</span>
                 </div>
                 <p className="interest-description">{item.description}</p>
@@ -235,6 +249,7 @@ export function InterestsPanel() {
                     type="button"
                     className="btn btn-secondary btn-sm"
                     disabled={isBusy}
+                    aria-describedby={`interest-title-${item.id}`}
                     onClick={() => openEditForm(item)}
                   >
                     Editar
@@ -243,6 +258,7 @@ export function InterestsPanel() {
                     type="button"
                     className="btn btn-secondary btn-sm"
                     disabled={isBusy}
+                    aria-describedby={`interest-title-${item.id}`}
                     onClick={() => handleStatusAction(item, nextStatusAction)}
                   >
                     {item.status === "active" ? "Pausar" : "Reativar"}
@@ -253,6 +269,7 @@ export function InterestsPanel() {
                         type="button"
                         className="btn btn-danger btn-sm"
                         disabled={isBusy}
+                        aria-describedby={`interest-title-${item.id}`}
                         onClick={() => handleDeleteInterest(item)}
                       >
                         Confirmar exclusão
@@ -261,6 +278,7 @@ export function InterestsPanel() {
                         type="button"
                         className="btn btn-secondary btn-sm"
                         disabled={isBusy}
+                        aria-describedby={`interest-title-${item.id}`}
                         onClick={() => setConfirmDeleteId(null)}
                       >
                         Cancelar
@@ -271,6 +289,7 @@ export function InterestsPanel() {
                       type="button"
                       className="btn btn-danger btn-sm"
                       disabled={isBusy}
+                      aria-describedby={`interest-title-${item.id}`}
                       onClick={() => setConfirmDeleteId(item.id)}
                     >
                       Excluir

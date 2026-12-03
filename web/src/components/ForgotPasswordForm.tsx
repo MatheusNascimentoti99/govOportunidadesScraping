@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { useState, type FormEvent } from "react";
 import { ApiError, requestPasswordReset } from "@/lib/auth-api";
+import { PageShell } from "./PageShell";
 import { TopBar } from "./TopBar";
 
 const GENERIC_SUCCESS_FALLBACK =
@@ -35,13 +36,13 @@ export function ForgotPasswordForm() {
   }
 
   return (
-    <div className="page-shell">
+    <PageShell>
       <TopBar subtitle="Monitoramento inteligente de editais do SIGEPE" />
 
-      <main className="main-center">
-        <section className="card auth-card" aria-label="Recuperação de senha">
+      <main id="conteudo-principal" className="main-center" tabIndex={-1}>
+        <section className="card auth-card" aria-labelledby="forgot-title">
           <div className="auth-header">
-            <h1>Recuperar senha</h1>
+            <h1 id="forgot-title">Recuperar senha</h1>
             <p>
               Informe o e-mail do seu cadastro para receber um link único de redefinição de
               senha.
@@ -87,6 +88,6 @@ export function ForgotPasswordForm() {
           </div>
         </section>
       </main>
-    </div>
+    </PageShell>
   );
 }

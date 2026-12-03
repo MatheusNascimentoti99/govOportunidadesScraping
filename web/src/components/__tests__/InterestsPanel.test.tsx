@@ -103,7 +103,7 @@ describe("InterestsPanel — Listagem e criação de Interesses", () => {
 
     expect(await screen.findByText(/nenhum interesse cadastrado/i)).toBeInTheDocument();
 
-    await user.click(screen.getByRole("button", { name: /novo interesse/i }));
+    await user.click(screen.getByRole("button", { name: /criar meu primeiro interesse/i }));
 
     // Garante ausência de botão ou fluxo interativo de sugestão de termos
     expect(screen.queryByRole("button", { name: /sugerir/i })).not.toBeInTheDocument();
@@ -158,7 +158,7 @@ describe("InterestsPanel — Listagem e criação de Interesses", () => {
 
     render(<InterestsPanel />);
 
-    await user.click(await screen.findByRole("button", { name: /novo interesse/i }));
+    await user.click(await screen.findByRole("button", { name: /criar meu primeiro interesse/i }));
     expect(screen.queryByRole("button", { name: /sugerir/i })).not.toBeInTheDocument();
     expect(screen.getByText(/geração automática ao salvar/i)).toBeInTheDocument();
 

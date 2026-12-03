@@ -1,6 +1,7 @@
 import Link from "next/link";
 import type { AuthenticatedUser } from "@/lib/auth-api";
 import { InterestsPanel } from "./InterestsPanel";
+import { PageShell } from "./PageShell";
 import { TopBar } from "./TopBar";
 
 interface DashboardShellProps {
@@ -17,7 +18,7 @@ export function DashboardShell({
   onLogout,
 }: DashboardShellProps) {
   return (
-    <div className="page-shell">
+    <PageShell>
       <TopBar subtitle="Monitoramento inteligente de editais">
         <div className="user-controls">
           <span className="user-email">{user.email}</span>
@@ -35,7 +36,7 @@ export function DashboardShell({
         </div>
       </TopBar>
 
-      <main className="main-container">
+      <main id="conteudo-principal" className="main-container" tabIndex={-1}>
         {errorMessage && (
           <div role="alert" className="alert alert-error">
             {errorMessage}
@@ -45,8 +46,8 @@ export function DashboardShell({
         <div className="card">
           <h1 className="panel-title">Painel do Usuário</h1>
           <p className="panel-text">
-            Sessão ativa com proteção por cookie seguro. Utilize os módulos abaixo para
-            acompanhar o monitoramento de Editais do SIGEPE.
+            Sua sessão está ativa. Acompanhe abaixo os interesses monitorados e os recursos
+            disponíveis para o seu perfil.
           </p>
         </div>
 
@@ -54,20 +55,22 @@ export function DashboardShell({
           <InterestsPanel />
 
           {user.role === "admin" && (
-            <section className="card">
-              <h2 className="panel-title">Administração de Usuários</h2>
+            <section className="card" aria-labelledby="admin-shortcut-title">
+              <h2 id="admin-shortcut-title" className="panel-title">
+                Administração de Usuários
+              </h2>
               <p className="panel-text">
-                Acesso administrativo habilitado para aprovar e recusar Usuários.
+                Como administrador, você pode aprovar ou recusar solicitações de acesso.
               </p>
               <div className="panel-actions">
                 <Link href="/admin" className="btn btn-primary">
-                  Abrir painel do Admin
+                  Gerenciar usuários
                 </Link>
               </div>
             </section>
           )}
         </div>
       </main>
-    </div>
+    </PageShell>
   );
 }

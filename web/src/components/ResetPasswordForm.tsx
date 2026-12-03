@@ -2,7 +2,12 @@
 
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useEffect, useState, type FormEvent } from "react";
+import {
+  useEffect,
+  useRef,
+  useState,
+  type FormEvent,
+} from "react";
 import {
   ApiError,
   INVALID_RESET_TOKEN_MESSAGE,
@@ -10,6 +15,7 @@ import {
   confirmPasswordReset,
   validateResetPasswordToken,
 } from "@/lib/auth-api";
+import { PageShell } from "./PageShell";
 import { TopBar } from "./TopBar";
 
 const MISSING_TOKEN_ERROR =
@@ -46,6 +52,8 @@ export function ResetPasswordForm({ token }: ResetPasswordFormProps) {
   );
   const [password, setPassword] = useState<string>("");
   const [passwordConfirmation, setPasswordConfirmation] = useState<string>("");
+  const passwordRef = useRef<HTMLInputElement>(null);
+  const passwordConfirmationRef = useRef<HTMLInputElement>(null);
   const [submitting, setSubmitting] = useState<boolean>(false);
   const [formError, setFormError] = useState<string | null>(null);
   const [successMessage, setSuccessMessage] = useState<string | null>(null);
@@ -97,11 +105,13 @@ export function ResetPasswordForm({ token }: ResetPasswordFormProps) {
     const passwordError = getPasswordValidationError(password);
     if (passwordError) {
       setFormError(passwordError);
+      passwordRef.current?.focus();
       return;
     }
 
     if (password !== passwordConfirmation) {
       setFormError("As senhas não coincidem.");
+      passwordConfirmationRef.current?.focus();
       return;
     }
 
@@ -134,13 +144,13 @@ export function ResetPasswordForm({ token }: ResetPasswordFormProps) {
   }
 
   return (
-    <div className="page-shell">
+    <PageShell>
       <TopBar subtitle="Monitoramento inteligente de editais do SIGEPE" />
 
-      <main className="main-center">
-        <section className="card auth-card" aria-label="Redefinição de senha">
+      <main id="conteudo-principal" className="main-center" tabIndex={-1}>
+        <section className="card auth-card" aria-labelledby="reset-title">
           <div className="auth-header">
-            <h1>Redefinir senha</h1>
+            <h1 id="reset-title">Redefinir senha</h1>
             <p>
               {phase === "valid"
                 ? "Crie uma nova senha para voltar a acessar o sistema."
@@ -149,7 +159,9 @@ export function ResetPasswordForm({ token }: ResetPasswordFormProps) {
           </div>
 
           {phase === "validating" && (
-            <p className="loading-state">Validando link de redefinição...</p>
+            <p className="loading-state" aria-live="polite">
+              Validando link de redefinição...
+            </p>
           )}
 
           {phase === "invalid" && (
@@ -188,14 +200,22 @@ export function ResetPasswordForm({ token }: ResetPasswordFormProps) {
                     autoComplete="new-password"
                     required
                     aria-invalid={Boolean(livePasswordError)}
+                    aria-describedby={
+                      livePasswordError ? "reset-password-error" : "reset-password-hint"
+                    }
+                    ref={passwordRef}
                     value={password}
                     onChange={(e) => setPassword(e.target.value)}
-                    placeholder="Entre 8 e 72 bytes UTF-8"
+                    placeholder="De 8 a 12 caracteres"
                   />
                   {livePasswordError ? (
-                    <span className="field-error">{livePasswordError}</span>
+                    <span id="reset-password-error" className="field-error">
+                      {livePasswordError}
+                    </span>
                   ) : (
-                    <span className="field-hint">Use entre 8 e 72 bytes UTF-8.</span>
+                    <span id="reset-password-hint" className="field-hint">
+                      Use de 8 a 12 caracteres.
+                    </span>
                   )}
                 </div>
 
@@ -208,12 +228,18 @@ export function ResetPasswordForm({ token }: ResetPasswordFormProps) {
                     autoComplete="new-password"
                     required
                     aria-invalid={passwordMismatch}
+                    aria-describedby={
+                      passwordMismatch ? "reset-password-confirmation-error" : undefined
+                    }
+                    ref={passwordConfirmationRef}
                     value={passwordConfirmation}
                     onChange={(e) => setPasswordConfirmation(e.target.value)}
                     placeholder="Repita a nova senha"
                   />
                   {passwordMismatch && (
-                    <span className="field-error">As senhas não coincidem.</span>
+                    <span id="reset-password-confirmation-error" className="field-error">
+                      As senhas não coincidem.
+                    </span>
                   )}
                 </div>
 
@@ -244,6 +270,6 @@ export function ResetPasswordForm({ token }: ResetPasswordFormProps) {
           )}
         </section>
       </main>
-    </div>
+    </PageShell>
   );
 }

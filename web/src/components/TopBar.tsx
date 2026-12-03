@@ -1,3 +1,4 @@
+import Link from "next/link";
 import type { ReactNode } from "react";
 
 interface TopBarProps {
@@ -9,10 +10,10 @@ export function TopBar({ subtitle, children }: TopBarProps) {
   return (
     <header className="topbar">
       <div className="topbar-inner">
-        <div className="brand">
+        <Link href="/" className="brand">
           <span className="brand-title">GovOportunidades</span>
           <span className="brand-subtitle">{subtitle}</span>
-        </div>
+        </Link>
         {children}
       </div>
     </header>

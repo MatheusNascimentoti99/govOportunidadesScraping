@@ -14,6 +14,7 @@ import {
   type AuthenticatedUser,
   type UserStatus,
 } from "@/lib/auth-api";
+import { PageShell } from "./PageShell";
 import { TopBar } from "./TopBar";
 
 type AdminUserAction = "approve" | "reject";
@@ -55,11 +56,13 @@ function AccessDeniedView({
   linkClassName,
 }: AccessDeniedViewProps) {
   return (
-    <div className="page-shell">
+    <PageShell>
       <TopBar subtitle="Painel do Admin" />
-      <main className="main-center">
-        <section className="card auth-card" aria-label="Acesso restrito">
-          <h1 className="panel-title">Acesso negado</h1>
+      <main id="conteudo-principal" className="main-center" tabIndex={-1}>
+        <section className="card auth-card" aria-labelledby="access-denied-title">
+          <h1 id="access-denied-title" className="panel-title">
+            Acesso negado
+          </h1>
           <p className="panel-text">{message}</p>
           <div className="panel-actions">
             <Link href={linkHref} className={linkClassName}>
@@ -68,7 +71,7 @@ function AccessDeniedView({
           </div>
         </section>
       </main>
-    </div>
+    </PageShell>
   );
 }
 
@@ -149,11 +152,13 @@ export function AdminPanel() {
 
   if (checkingSession) {
     return (
-      <div className="page-shell">
-        <main className="main-center">
-          <p className="loading-state">Verificando sessão...</p>
+      <PageShell>
+        <main id="conteudo-principal" className="main-center" tabIndex={-1}>
+          <p className="loading-state" aria-live="polite">
+            Verificando sessão...
+          </p>
         </main>
-      </div>
+      </PageShell>
     );
   }
 
@@ -180,7 +185,7 @@ export function AdminPanel() {
   }
 
   return (
-    <div className="page-shell">
+    <PageShell>
       <TopBar subtitle="Administração de Usuários">
         <div className="user-controls">
           <span className="user-email">{currentUser.email}</span>
@@ -191,7 +196,7 @@ export function AdminPanel() {
         </div>
       </TopBar>
 
-      <main className="main-container">
+      <main id="conteudo-principal" className="main-container" tabIndex={-1}>
         {errorMessage && (
           <div role="alert" className="alert alert-error">
             {errorMessage}
@@ -204,27 +209,38 @@ export function AdminPanel() {
           </div>
         )}
 
-        <section className="card" aria-label="Gestão de Usuários">
+        <section className="card" aria-labelledby="admin-panel-title">
           <div className="section-header">
-            <h1 className="panel-title">Painel do Admin</h1>
+            <h1 id="admin-panel-title" className="panel-title">
+              Painel do Admin
+            </h1>
             <p className="panel-text">
               Aprove ou recuse Usuários cadastrados para gerenciar o acesso ao sistema.
             </p>
           </div>
 
           {loadingUsers ? (
-            <p className="loading-state">Carregando Usuários...</p>
+            <p className="loading-state" aria-live="polite">
+              Carregando Usuários...
+            </p>
           ) : users.length === 0 ? (
-            <p className="panel-text">Nenhum Usuário cadastrado no momento.</p>
+            <div className="empty-state" aria-live="polite">
+              <h2 className="empty-state-title">Nenhum usuário cadastrado</h2>
+              <p className="panel-text">
+                Quando alguém solicitar acesso, o cadastro aparecerá aqui para aprovação ou
+                recusa.
+              </p>
+            </div>
           ) : (
             <div className="table-wrapper">
               <table className="users-table">
+                <caption className="sr-only">Usuários cadastrados no sistema</caption>
                 <thead>
                   <tr>
-                    <th>E-mail</th>
-                    <th>Perfil</th>
-                    <th>Status</th>
-                    <th>Ações</th>
+                    <th scope="col">E-mail</th>
+                    <th scope="col">Perfil</th>
+                    <th scope="col">Status</th>
+                    <th scope="col">Ações</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -234,7 +250,7 @@ export function AdminPanel() {
                     const isBusy = busyUserId === item.id;
                     return (
                       <tr key={item.id}>
-                        <td>{item.email}</td>
+                        <td id={`user-email-${item.id}`}>{item.email}</td>
                         <td>
                           <span className={item.role === "admin" ? "badge badge-admin" : "badge"}>
                             {item.role === "admin" ? "Admin" : "Usuário"}
@@ -254,6 +270,7 @@ export function AdminPanel() {
                                     type="button"
                                     className="btn btn-primary btn-sm"
                                     disabled={isBusy}
+                                    aria-describedby={`user-email-${item.id}`}
                                     onClick={() => handleUserAction(item, "approve")}
                                   >
                                     Aprovar
@@ -264,6 +281,7 @@ export function AdminPanel() {
                                     type="button"
                                     className="btn btn-danger btn-sm"
                                     disabled={isBusy}
+                                    aria-describedby={`user-email-${item.id}`}
                                     onClick={() => handleUserAction(item, "reject")}
                                   >
                                     Recusar
@@ -282,6 +300,6 @@ export function AdminPanel() {
           )}
         </section>
       </main>
-    </div>
+    </PageShell>
   );
 }
