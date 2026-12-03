@@ -23,7 +23,7 @@ ok "Docker OK"
 if [ ! -f "$PROJECT_DIR/.env" ]; then
   step "Criando .env a partir de .env.local.example..."
   cp "$PROJECT_DIR/.env.local.example" "$PROJECT_DIR/.env"
-  warn ".env criado. Edite-o se precisar ajustar SMTP ou OpenRouter antes de continuar."
+  warn ".env criado. Edite-o se precisar ajustar SMTP, API ou credenciais de IA antes de continuar."
 else
   ok ".env já existe"
 fi

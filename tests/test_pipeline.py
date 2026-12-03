@@ -56,14 +56,14 @@ def test_from_crawler_reads_settings_and_open_spider_warns_when_unconfigured(
 ):
     monkeypatch.delenv("API_BASE_URL", raising=False)
     monkeypatch.delenv("API_SECRET_KEY", raising=False)
-    monkeypatch.delenv("OPENROUTER_MAX_TEXT_LENGTH", raising=False)
+    monkeypatch.delenv("EDITAL_MAX_TEXT_LENGTH", raising=False)
 
     crawler = MagicMock()
     crawler.settings = Settings(
         {
             "API_BASE_URL": "https://api.exemplo.gov.br/",
             "API_SECRET_KEY": "secret-123",
-            "OPENROUTER_MAX_TEXT_LENGTH": "2500",
+            "EDITAL_MAX_TEXT_LENGTH": "2500",
         }
     )
 
@@ -259,7 +259,6 @@ def test_relevance_pipeline_and_consolidated_notification_pipeline_end_to_end(mo
     relevance_pipeline = RelevanceEvaluationPipeline(
         api_base_url="https://fake-api.vercel.app",
         api_secret_key="secret-e2e",
-        openrouter_api_key="or-e2e",
     )
     notification_pipeline = ConsolidatedNotificationPipeline(
         api_base_url="https://fake-api.vercel.app",
@@ -277,26 +276,24 @@ def test_relevance_pipeline_and_consolidated_notification_pipeline_end_to_end(mo
     notification_calls: list[dict] = []
 
     def fake_post(url, headers=None, data=None, timeout=None):
-        if url == RelevanceEvaluationPipeline.OPENROUTER_URL:
+        if url == "https://fake-api.vercel.app/api/internal/relevance-evaluations/evaluate":
             body = json.loads(data)
-            user_prompt = body["messages"][1]["content"]
-            if "Ciência de Dados" in user_prompt:
-                content = json.dumps(
-                    {
-                        "decision": "approved",
-                        "justification": "Seleciona especialistas em dados.",
-                    }
-                )
-            else:
-                content = json.dumps(
-                    {
-                        "decision": "approved",
-                        "justification": "Envolve modelos de inteligência artificial.",
-                    }
-                )
-            return _mock_http_response({"choices": [{"message": {"content": content}}]})
-        if url == "https://fake-api.vercel.app/api/internal/relevance-evaluations":
-            return _mock_http_response({"saved": 2, "skipped": 0, "total": 2}, 201)
+            justifications = {
+                10: "Seleciona especialistas em dados.",
+                11: "Envolve modelos de inteligência artificial.",
+            }
+            results = [
+                {
+                    "interest_id": candidate["interest_id"],
+                    "interest_updated_at": candidate["interest_updated_at"],
+                    "status": "evaluated",
+                    "decision": "approved",
+                    "justification": justifications[candidate["interest_id"]],
+                    "error": None,
+                }
+                for candidate in body["items"]
+            ]
+            return _mock_http_response({"edital_url": edital_url, "results": results})
         if url == "https://fake-api.vercel.app/api/internal/notifications/send":
             notification_calls.append(json.loads(data))
             return _mock_http_response({"status": "queued", "message": "Enfileirada."}, 202)
@@ -364,7 +361,6 @@ def test_cross_crawl_consolidation_includes_previously_approved_interest_with_ne
     relevance_pipeline = RelevanceEvaluationPipeline(
         api_base_url="https://fake-api.vercel.app",
         api_secret_key="secret-e2e",
-        openrouter_api_key="or-e2e",
     )
     notification_pipeline = ConsolidatedNotificationPipeline(
         api_base_url="https://fake-api.vercel.app",
@@ -381,25 +377,20 @@ def test_cross_crawl_consolidation_includes_previously_approved_interest_with_ne
     notification_calls: list[dict] = []
 
     def fake_post(url, headers=None, data=None, timeout=None):
-        if url == RelevanceEvaluationPipeline.OPENROUTER_URL:
-            return _mock_http_response(
+        if url == "https://fake-api.vercel.app/api/internal/relevance-evaluations/evaluate":
+            body = json.loads(data)
+            results = [
                 {
-                    "choices": [
-                        {
-                            "message": {
-                                "content": json.dumps(
-                                    {
-                                        "decision": "approved",
-                                        "justification": "Aprovado no crawl atual.",
-                                    }
-                                )
-                            }
-                        }
-                    ]
+                    "interest_id": candidate["interest_id"],
+                    "interest_updated_at": candidate["interest_updated_at"],
+                    "status": "evaluated",
+                    "decision": "approved",
+                    "justification": "Aprovado no crawl atual.",
+                    "error": None,
                 }
-            )
-        if url == "https://fake-api.vercel.app/api/internal/relevance-evaluations":
-            return _mock_http_response({"saved": 1, "skipped": 0, "total": 1}, 201)
+                for candidate in body["items"]
+            ]
+            return _mock_http_response({"edital_url": edital_url, "results": results})
         if url == "https://fake-api.vercel.app/api/internal/notifications/send":
             notification_calls.append(json.loads(data))
             return _mock_http_response({"status": "queued", "message": "Enfileirada."}, 202)

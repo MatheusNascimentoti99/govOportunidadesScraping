@@ -1,6 +1,6 @@
 # govOportunidadesScraping
 
-Coletor inteligente (Scrapy), API RESTful (FastAPI) e interface web (Next.js) para monitorar oportunidades governamentais (editais) no portal do SIGEPE, extrair conteúdo de PDFs, realizar **Avaliação de Relevância** em duas etapas com IA (OpenRouter) e enviar **Notificações** consolidadas por e-mail com controle de deduplicação.
+Coletor inteligente (Scrapy), API RESTful (FastAPI) e interface web (Next.js) para monitorar oportunidades governamentais (editais) no portal do SIGEPE, extrair conteúdo de PDFs, realizar **Avaliação de Relevância** em duas etapas com IA centralizada na API (OpenRouter) e enviar **Notificações** consolidadas por e-mail com controle de deduplicação.
 
 [![Vercel Deployment](https://img.shields.io/badge/API%20Docs-Vercel%20Live-0070F3?style=for-the-badge&logo=vercel&logoColor=white)](https://gov-oportunidades-scraping.vercel.app/docs)
 [![FastAPI](https://img.shields.io/badge/FastAPI-005571?style=for-the-badge&logo=fastapi)](https://fastapi.tiangolo.com)
@@ -28,8 +28,8 @@ O sistema opera de forma desacoplada entre a interface web Next.js, a API FastAP
 1. **Cadastro e Aprovação**: Usuários se cadastram pela interface web (`web/`) e aguardam aprovação por um **Admin**.
 2. **Gestão de Interesses**: Usuários aprovados cadastram múltiplos **Interesses** (título, descrição em linguagem natural e termos de triagem opcionais gerados via OpenRouter) e podem editá-los, pausá-los ou reativá-los.
 3. **Coleta de Editais**: O robô Scrapy acessa o portal do SIGEPE, baixa os PDFs e extrai o texto via `pdfplumber`.
-4. **Avaliação de Relevância em 2 Etapas**: O pipeline `RelevanceEvaluationPipeline` consulta os Interesses ativos e avaliações vigentes via API, executa triagem rápida por termos e julgamento semântico via OpenRouter (com reaproveitamento por versão `updated_at` do Interesse).
-5. **Notificação Consolidada por E-mail**: O pipeline `ConsolidatedNotificationPipeline` agrupa os Interesses aprovados por `(Usuário, Edital)` e solicita à API o envio de um único e-mail consolidado com deduplicação em banco (`notifications`), resumo do Edital, justificativas da IA e link para o painel web (`FRONTEND_URL`).
+4. **Avaliação de Relevância em 2 Etapas**: O pipeline `RelevanceEvaluationPipeline` consulta os Interesses ativos e avaliações vigentes via API, executa a triagem rápida por termos localmente e delega o julgamento semântico em lotes à API interna — que é a única camada que interage com IA (com reaproveitamento por versão `updated_at` do Interesse).
+5. **Notificação Consolidada por E-mail**: O pipeline `ConsolidatedNotificationPipeline` agrupa os Interesses aprovados por `(Usuário, Edital)` e solicita à API o envio de um único e-mail consolidado com deduplicação em banco (`notifications`), justificativas da IA e link para o painel web (`FRONTEND_URL`).
 6. **Automação Contínua**: Execução periódica automatizada via **GitHub Actions** ou agendamento local via **Cron**.
 
 ---
@@ -182,15 +182,17 @@ python -m pytest
 | `FRONTEND_URL` | URL pública do painel web (CORS e links em e-mails) | `https://seu-painel.vercel.app` |
 | `API_BASE_URL` | URL base da API (local ou produção) | `https://gov-oportunidades-scraping.vercel.app` |
 | `API_SECRET_KEY` | Chave secreta compartilhada para rotas internas (`X-API-Key`) | `gerar_chave_secreta_forte` |
-| `OPENROUTER_BASE_URL` | *(Opcional)* Endpoint compatível com OpenAI usado pela API (padrão: OpenRouter) | `https://openrouter.ai/api/v1` |
+| `EDITAL_MAX_TEXT_LENGTH` | *(Crawler)* Limite de caracteres do recorte de contexto do Edital enviado à API | `4000` |
+| `RELEVANCE_EVAL_BATCH_SIZE` | *(Crawler)* Quantidade de Interesses por lote na Etapa 2 | `5` |
+| `OPENROUTER_BASE_URL` | *(API)* Endpoint compatível com OpenAI usado pela API (padrão: OpenRouter) | `https://openrouter.ai/api/v1` |
 | `SCRAPY_MAIL_HOST` | Host SMTP para envio de e-mails | `smtp.gmail.com` |
 | `SCRAPY_MAIL_PORT` | Porta SMTP | `587` |
 | `SCRAPY_MAIL_USER` | Usuário/E-mail remetente | `seu.email@gmail.com` |
 | `SCRAPY_MAIL_PASS` | Senha de App SMTP | `SENHA_APP_16_DIGITOS` |
 | `SCRAPY_MAIL_FROM` | E-mail exibido como remetente | `seu.email@gmail.com` |
-| `OPENROUTER_API_KEY` | Chave de API da OpenRouter para avaliação, termos e resumo | `sk-or-v1-...` |
-| `OPENROUTER_MODEL` | *(Opcional)* Modelo de IA da OpenRouter | `deepseek/deepseek-chat-v3-0324:free` |
-| `OPENROUTER_MAX_TEXT_LENGTH` | *(Opcional)* Limite de caracteres enviados ao LLM | `4000` |
+| `OPENROUTER_API_KEY` | *(API)* Chave de API da OpenRouter para avaliação semântica, termos e resumo — nunca lida pelo crawler | `sk-or-v1-...` |
+| `OPENROUTER_MODEL` | *(API)* Modelo de IA da OpenRouter | `deepseek/deepseek-chat-v3-0324:free` |
+| `OPENROUTER_MAX_TEXT_LENGTH` | *(API)* Limite defensivo de caracteres enviados ao LLM | `4000` |
 
 ---
 
@@ -203,8 +205,9 @@ O repositório inclui um workflow configurado (`.github/workflows/job.yml`) para
 3. Adicione os segredos:
    - `API_BASE_URL` (ex: `https://gov-oportunidades-scraping.vercel.app`)
    - `API_SECRET_KEY` (chave secreta para comunicação interna)
-   - Credenciais OpenRouter (e SMTP se necessário).
-4. O robô coletará os editais, executará a Avaliação de Relevância na API/OpenRouter e disparará notificações consolidadas por e-mail.
+   - Credenciais de IA (`OPENROUTER_*`) **apenas na API/Vercel**, nunca no repositório do crawler.
+   - *(Opcional)* Variáveis `EDITAL_MAX_TEXT_LENGTH` (padrão `4000`) e `RELEVANCE_EVAL_BATCH_SIZE` (padrão `5`).
+4. O robô coletará os editais, executará a triagem local e solicitará a Avaliação de Relevância semântica à API e o disparo das notificações consolidadas por e-mail.
 
 ---
 

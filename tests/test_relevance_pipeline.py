@@ -3,7 +3,7 @@ Testes do Pipeline de Avaliação de Relevância – tests/test_relevance_pipeli
 ================================================================================
 Exercita `RelevanceEvaluationPipeline` (`from_crawler`, `open_spider` e `process_item`)
 mockando exclusivamente as chamadas HTTP (`requests.get` e `requests.post`) para a API
-interna e para o OpenRouter.
+interna. O crawler não realiza chamadas diretas de IA: a Etapa 2 é delegada à API.
 """
 from __future__ import annotations
 
@@ -18,6 +18,11 @@ from scrapy.settings import Settings
 
 from govoportunidades.items import EditalExtractor
 from govoportunidades.pipelines import RelevanceEvaluationPipeline
+
+API_BASE_URL = "https://fake-api.vercel.app"
+EVALUATE_URL = f"{API_BASE_URL}/api/internal/relevance-evaluations/evaluate"
+PERSIST_URL = f"{API_BASE_URL}/api/internal/relevance-evaluations"
+ACTIVE_INTERESTS_URL = f"{API_BASE_URL}/api/internal/interests/active"
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -34,11 +39,10 @@ def mock_spider():
 @pytest.fixture
 def pipeline():
     return RelevanceEvaluationPipeline(
-        api_base_url="https://fake-api.vercel.app",
+        api_base_url=API_BASE_URL,
         api_secret_key="internal-secret-key",
-        openrouter_api_key="or-secret-key",
-        openrouter_model="deepseek/deepseek-chat-v3-0324:free",
         max_text_length=4000,
+        batch_size=5,
     )
 
 
@@ -54,11 +58,52 @@ def _mock_http_response(json_data: dict, status_code: int = 200) -> MagicMock:
     return resp
 
 
-def _openrouter_json_response(content: str) -> MagicMock:
-    return _mock_http_response(
-        {"choices": [{"message": {"content": content}}]},
-        status_code=200,
-    )
+def _interest(
+    interest_id: int,
+    *,
+    user_id: int = 1,
+    title: str = "Interesse",
+    description: str = "Descrição do Interesse.",
+    triage_terms: list[str] | None = None,
+    updated_at: str = "2026-05-01T12:00:00+00:00",
+    evaluations: list[dict] | None = None,
+) -> dict:
+    return {
+        "id": interest_id,
+        "user_id": user_id,
+        "title": title,
+        "description": description,
+        "triage_terms": triage_terms if triage_terms is not None else ["dados"],
+        "updated_at": updated_at,
+        "evaluations": evaluations or [],
+    }
+
+
+def _active_interests_payload(*interests: dict) -> dict:
+    return {"interests": list(interests), "total": len(interests)}
+
+
+def _stage2_payload(edital_url: str, results: list[dict]) -> dict:
+    return {"edital_url": edital_url, "results": results}
+
+
+def _stage2_result(
+    interest_id: int,
+    *,
+    status: str,
+    decision: str | None = None,
+    justification: str | None = None,
+    updated_at: str = "2026-05-01T12:00:00+00:00",
+    error: str | None = None,
+) -> dict:
+    return {
+        "interest_id": interest_id,
+        "interest_updated_at": updated_at,
+        "status": status,
+        "decision": decision,
+        "justification": justification,
+        "error": error,
+    }
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -66,58 +111,76 @@ def _openrouter_json_response(content: str) -> MagicMock:
 # ─────────────────────────────────────────────────────────────────────────────
 
 def test_from_crawler_reads_settings_and_applies_defaults(monkeypatch: pytest.MonkeyPatch):
-    monkeypatch.delenv("API_BASE_URL", raising=False)
-    monkeypatch.delenv("API_SECRET_KEY", raising=False)
-    monkeypatch.delenv("OPENROUTER_API_KEY", raising=False)
-    monkeypatch.delenv("OPENROUTER_MODEL", raising=False)
-    monkeypatch.delenv("OPENROUTER_MAX_TEXT_LENGTH", raising=False)
+    for key in (
+        "API_BASE_URL",
+        "API_SECRET_KEY",
+        "EDITAL_MAX_TEXT_LENGTH",
+        "RELEVANCE_EVAL_BATCH_SIZE",
+    ):
+        monkeypatch.delenv(key, raising=False)
 
     crawler = MagicMock()
     crawler.settings = Settings(
         {
             "API_BASE_URL": "https://api.exemplo.gov.br/",
             "API_SECRET_KEY": "secret-123",
-            "OPENROUTER_API_KEY": "sk-or-123",
+            "EDITAL_MAX_TEXT_LENGTH": "2500",
+            "RELEVANCE_EVAL_BATCH_SIZE": "3",
         }
     )
 
     p = RelevanceEvaluationPipeline.from_crawler(crawler)
     assert p.api_base_url == "https://api.exemplo.gov.br"
     assert p.api_secret_key == "secret-123"
-    assert p.openrouter_api_key == "sk-or-123"
-    assert p.openrouter_model == "deepseek/deepseek-chat-v3-0324:free"
-    assert p.max_text_length == 4000
+    assert p.max_text_length == 2500
+    assert p.batch_size == 3
+    # Nenhuma credencial ou atributo de IA no crawler
+    assert not hasattr(p, "openrouter_api_key")
+    assert not hasattr(p, "openrouter_model")
+
+    default_crawler = MagicMock()
+    default_crawler.settings = Settings(
+        {"API_BASE_URL": "https://api.exemplo.gov.br", "API_SECRET_KEY": "secret"}
+    )
+    defaults = RelevanceEvaluationPipeline.from_crawler(default_crawler)
+    assert defaults.max_text_length == 4000
+    assert defaults.batch_size == 5
+
+
+def test_batch_size_is_clamped_to_api_limit():
+    p = RelevanceEvaluationPipeline(
+        api_base_url=API_BASE_URL,
+        api_secret_key="secret",
+        batch_size=50,
+    )
+    assert p.batch_size == RelevanceEvaluationPipeline.MAX_BATCH_SIZE
 
 
 def test_open_spider_loads_active_interests_and_indexes_evaluations(pipeline, mock_spider):
-    api_payload = {
-        "interests": [
-            {
-                "id": 10,
-                "user_id": 1,
-                "title": "Ciência de Dados",
-                "description": "Projetos de IA no setor público.",
-                "triage_terms": ["inteligência artificial"],
-                "updated_at": "2026-05-01T12:00:00Z",
-                "evaluations": [
-                    {
-                        "edital_url": "https://oportunidades.sigepe.gov.br/edital/1",
-                        "stage_1_passed": True,
-                        "decision": "approved",
-                        "justification": "Aprovado anteriormente.",
-                        "evaluated_at": "2026-05-01T13:00:00Z",
-                    }
-                ],
-            }
-        ],
-        "total": 1,
-    }
+    api_payload = _active_interests_payload(
+        _interest(
+            10,
+            title="Ciência de Dados",
+            description="Projetos de IA no setor público.",
+            triage_terms=["inteligência artificial"],
+            updated_at="2026-05-01T12:00:00Z",
+            evaluations=[
+                {
+                    "edital_url": "https://oportunidades.sigepe.gov.br/edital/1",
+                    "stage_1_passed": True,
+                    "decision": "approved",
+                    "justification": "Aprovado anteriormente.",
+                    "evaluated_at": "2026-05-01T13:00:00Z",
+                }
+            ],
+        )
+    )
 
     with patch("requests.get", return_value=_mock_http_response(api_payload)) as mock_get:
         pipeline.open_spider(mock_spider)
 
     mock_get.assert_called_once_with(
-        "https://fake-api.vercel.app/api/internal/interests/active",
+        ACTIVE_INTERESTS_URL,
         headers={"X-API-Key": "internal-secret-key"},
         timeout=30,
     )
@@ -130,11 +193,7 @@ def test_open_spider_loads_active_interests_and_indexes_evaluations(pipeline, mo
 
 
 def test_open_spider_skips_without_api_config_and_handles_api_failure(mock_spider):
-    unconfigured = RelevanceEvaluationPipeline(
-        api_base_url="",
-        api_secret_key="",
-        openrouter_api_key="or-key",
-    )
+    unconfigured = RelevanceEvaluationPipeline(api_base_url="", api_secret_key="")
     with patch("requests.get") as mock_get:
         unconfigured.open_spider(mock_spider)
     mock_get.assert_not_called()
@@ -142,9 +201,8 @@ def test_open_spider_skips_without_api_config_and_handles_api_failure(mock_spide
     mock_spider.logger.warning.assert_called_once()
 
     configured = RelevanceEvaluationPipeline(
-        api_base_url="https://fake-api.vercel.app",
+        api_base_url=API_BASE_URL,
         api_secret_key="secret",
-        openrouter_api_key="or-key",
     )
     with patch("requests.get", side_effect=requests.ConnectionError("API offline")):
         configured.open_spider(mock_spider)
@@ -157,22 +215,12 @@ def test_open_spider_skips_without_api_config_and_handles_api_failure(mock_spide
 # ─────────────────────────────────────────────────────────────────────────────
 
 @pytest.mark.parametrize("empty_text", ["", "   \n\t  "])
-def test_process_item_discards_empty_text_without_calling_openrouter_or_api(
+def test_process_item_discards_empty_text_without_calling_api(
     pipeline,
     mock_spider,
     empty_text: str,
 ):
-    pipeline.active_interests = [
-        {
-            "id": 1,
-            "user_id": 1,
-            "title": "IA",
-            "description": "Projetos de IA.",
-            "triage_terms": ["ia"],
-            "updated_at": "2026-05-01T12:00:00+00:00",
-            "evaluations": [],
-        }
-    ]
+    pipeline.active_interests = [_interest(1)]
     item = EditalExtractor(
         url="https://oportunidades.sigepe.gov.br/edital/sem-texto",
         text=empty_text,
@@ -222,28 +270,25 @@ def test_version_reuse_skips_evaluated_pair_and_reevaluates_when_updated_at_chan
     mock_spider,
 ):
     edital_url = "https://oportunidades.sigepe.gov.br/edital/42"
-    v1_payload = {
-        "interests": [
-            {
-                "id": 7,
-                "user_id": 2,
-                "title": "Engenharia de Dados",
-                "description": "Editais de arquitetura de dados e analytics.",
-                "triage_terms": ["dados"],
-                "updated_at": "2026-05-01T10:00:00+00:00",
-                "evaluations": [
-                    {
-                        "edital_url": edital_url,
-                        "stage_1_passed": True,
-                        "decision": "approved",
-                        "justification": "Avaliado na versão v1.",
-                        "evaluated_at": "2026-05-01T10:05:00+00:00",
-                    }
-                ],
-            }
-        ],
-        "total": 1,
-    }
+    v1_payload = _active_interests_payload(
+        _interest(
+            7,
+            user_id=2,
+            title="Engenharia de Dados",
+            description="Editais de arquitetura de dados e analytics.",
+            triage_terms=["dados"],
+            updated_at="2026-05-01T10:00:00+00:00",
+            evaluations=[
+                {
+                    "edital_url": edital_url,
+                    "stage_1_passed": True,
+                    "decision": "approved",
+                    "justification": "Avaliado na versão v1.",
+                    "evaluated_at": "2026-05-01T10:05:00+00:00",
+                }
+            ],
+        )
+    )
 
     with patch("requests.get", return_value=_mock_http_response(v1_payload)):
         pipeline.open_spider(mock_spider)
@@ -253,90 +298,85 @@ def test_version_reuse_skips_evaluated_pair_and_reevaluates_when_updated_at_chan
         text="Edital para contratação de especialista em engenharia de dados no ministério.",
     )
 
-    # Mesma versão v1 -> nenhuma chamada ao OpenRouter nem à API de persistência
+    # Mesma versão v1 -> nenhuma chamada HTTP de avaliação/persistência
     with patch("requests.post") as mock_post:
         result = pipeline.process_item(item, mock_spider)
 
     assert result is item
     assert result["approved_evaluations"] == []
+    assert len(result["existing_approved_evaluations"]) == 1
     mock_post.assert_not_called()
 
     # Interesse editado -> novo updated_at (v2) sem avaliação prévia para v2
     v2_updated_at = "2026-05-02T15:30:00+00:00"
-    v2_payload = {
-        "interests": [
-            {
-                "id": 7,
-                "user_id": 2,
-                "title": "Engenharia de Dados em Saúde",
-                "description": "Exclusivamente projetos de dados na área da saúde.",
-                "triage_terms": ["dados"],
-                "updated_at": v2_updated_at,
-                "evaluations": [],
-            }
-        ],
-        "total": 1,
-    }
+    v2_payload = _active_interests_payload(
+        _interest(
+            7,
+            user_id=2,
+            title="Engenharia de Dados em Saúde",
+            description="Exclusivamente projetos de dados na área da saúde.",
+            triage_terms=["dados"],
+            updated_at=v2_updated_at,
+        )
+    )
     with patch("requests.get", return_value=_mock_http_response(v2_payload)):
         pipeline.open_spider(mock_spider)
 
+    captured: dict = {}
+
     def fake_post(url, headers=None, data=None, timeout=None):
-        if url == RelevanceEvaluationPipeline.OPENROUTER_URL:
-            return _openrouter_json_response(
-                json.dumps(
-                    {
-                        "decision": "rejected",
-                        "justification": "O Edital trata de dados administrativos, não da área da saúde.",
-                    }
-                )
+        assert url == EVALUATE_URL
+        captured.update(json.loads(data))
+        return _mock_http_response(
+            _stage2_payload(
+                edital_url,
+                [
+                    _stage2_result(
+                        7,
+                        status="evaluated",
+                        decision="rejected",
+                        justification="O Edital trata de dados administrativos, não da área da saúde.",
+                        updated_at=v2_updated_at,
+                    )
+                ],
             )
-        if url == "https://fake-api.vercel.app/api/internal/relevance-evaluations":
-            return _mock_http_response({"saved": 1, "skipped": 0, "total": 1}, status_code=201)
-        raise AssertionError(f"URL inesperada: {url}")
+        )
 
     with patch("requests.post", side_effect=fake_post) as mock_post:
         pipeline.process_item(item, mock_spider)
 
-    assert mock_post.call_count == 2
-    persist_call = mock_post.call_args_list[1]
-    assert persist_call.args[0] == "https://fake-api.vercel.app/api/internal/relevance-evaluations"
-    persisted_body = json.loads(persist_call.kwargs["data"])
-    assert persisted_body["evaluations"] == [
+    mock_post.assert_called_once()
+    assert captured["items"] == [
         {
-            "edital_url": edital_url,
             "interest_id": 7,
             "interest_updated_at": v2_updated_at,
-            "stage_1_passed": True,
-            "decision": "rejected",
-            "justification": "O Edital trata de dados administrativos, não da área da saúde.",
+            "matched_terms": ["dados"],
+            "excerpt": item["text"],
         }
     ]
+    assert (edital_url, 7, v2_updated_at) in pipeline.evaluated_keys
 
 
 # ─────────────────────────────────────────────────────────────────────────────
-# Etapa 1 – Rejeição sem chamar OpenRouter
+# Etapa 1 – Rejeição persistida em lote, sem chamar a Etapa 2
 # ─────────────────────────────────────────────────────────────────────────────
 
-def test_stage_1_miss_persists_rejection_without_calling_openrouter(pipeline, mock_spider):
+def test_stage_1_miss_persists_rejection_without_calling_stage_2(pipeline, mock_spider):
     pipeline.active_interests = [
-        {
-            "id": 11,
-            "user_id": 3,
-            "title": "Energia Solar",
-            "description": "Editais de geração fotovoltaica.",
-            "triage_terms": ["fotovoltaica", "energia solar"],
-            "updated_at": "2026-05-01T12:00:00+00:00",
-            "evaluations": [],
-        },
-        {
-            "id": 12,
-            "user_id": 3,
-            "title": "Sem Termos",
-            "description": "Interesse sem termos de triagem.",
-            "triage_terms": ["  ", ""],
-            "updated_at": "2026-05-01T12:00:00+00:00",
-            "evaluations": [],
-        },
+        _interest(
+            11,
+            user_id=3,
+            title="Energia Solar",
+            description="Editais de geração fotovoltaica.",
+            triage_terms=["fotovoltaica", "energia solar"],
+        ),
+        _interest(
+            12,
+            user_id=3,
+            title="Sem Termos",
+            description="Interesse sem termos de triagem.",
+            triage_terms=["  ", ""],
+        ),
     ]
 
     item = EditalExtractor(
@@ -350,10 +390,9 @@ def test_stage_1_miss_persists_rejection_without_calling_openrouter(pipeline, mo
     ) as mock_post:
         result = pipeline.process_item(item, mock_spider)
 
-    # Apenas 1 POST (para a API interna); nenhuma chamada ao OpenRouter
+    # Apenas 1 POST (para persistir as rejeições da Etapa 1); nenhuma chamada de Etapa 2
     mock_post.assert_called_once()
-    called_url = mock_post.call_args.args[0]
-    assert called_url == "https://fake-api.vercel.app/api/internal/relevance-evaluations"
+    assert mock_post.call_args.args[0] == PERSIST_URL
     assert mock_post.call_args.kwargs["headers"]["X-API-Key"] == "internal-secret-key"
 
     body = json.loads(mock_post.call_args.kwargs["data"])
@@ -363,10 +402,12 @@ def test_stage_1_miss_persists_rejection_without_calling_openrouter(pipeline, mo
         assert ev["decision"] == "rejected"
         assert ev["justification"] == "Nenhum termo de triagem encontrado no texto do Edital."
     assert result["approved_evaluations"] == []
+    assert (item["url"], 11, "2026-05-01T12:00:00+00:00") in pipeline.evaluated_keys
+    assert (item["url"], 12, "2026-05-01T12:00:00+00:00") in pipeline.evaluated_keys
 
 
 # ─────────────────────────────────────────────────────────────────────────────
-# Etapa 2 – Montagem de trecho (início + contexto ao redor do termo) e OpenRouter
+# Etapa 2 – Montagem de trecho e delegação do julgamento à API interna
 # ─────────────────────────────────────────────────────────────────────────────
 
 def test_stage_2_builds_bounded_excerpt_with_opening_and_distant_term_context(
@@ -396,15 +437,14 @@ def test_stage_2_builds_bounded_excerpt_with_opening_and_distant_term_context(
 
     pipeline.max_text_length = 4000
     pipeline.active_interests = [
-        {
-            "id": 21,
-            "user_id": 4,
-            "title": "IA no Setor Público",
-            "description": "Editais de pesquisa e desenvolvimento em inteligência artificial para o governo.",
-            "triage_terms": [matched_term],
-            "updated_at": "2026-05-03T09:00:00+00:00",
-            "evaluations": [],
-        }
+        _interest(
+            21,
+            user_id=4,
+            title="IA no Setor Público",
+            description="Editais de pesquisa e desenvolvimento em inteligência artificial para o governo.",
+            triage_terms=[matched_term],
+            updated_at="2026-05-03T09:00:00+00:00",
+        )
     ]
 
     item = EditalExtractor(
@@ -412,57 +452,59 @@ def test_stage_2_builds_bounded_excerpt_with_opening_and_distant_term_context(
         text=long_text,
     )
 
-    captured_openrouter_payload: dict = {}
-    captured_api_payload: dict = {}
+    captured_payload: dict = {}
 
     def fake_post(url, headers=None, data=None, timeout=None):
-        if url == RelevanceEvaluationPipeline.OPENROUTER_URL:
-            captured_openrouter_payload.update(json.loads(data))
-            # Também testa parse defensivo de JSON dentro de bloco markdown ```json ... ```
-            return _openrouter_json_response(
-                '```json\n{"decision": "approved", "justification": "O Edital prevê projeto de inteligência artificial no setor público."}\n```'
+        assert url == EVALUATE_URL
+        captured_payload.update(json.loads(data))
+        return _mock_http_response(
+            _stage2_payload(
+                item["url"],
+                [
+                    _stage2_result(
+                        21,
+                        status="evaluated",
+                        decision="approved",
+                        justification="O Edital prevê projeto de inteligência artificial no setor público.",
+                        updated_at="2026-05-03T09:00:00+00:00",
+                    )
+                ],
             )
-        if url == "https://fake-api.vercel.app/api/internal/relevance-evaluations":
-            captured_api_payload.update(json.loads(data))
-            return _mock_http_response({"saved": 1, "skipped": 0, "total": 1}, status_code=201)
-        raise AssertionError(f"URL inesperada: {url}")
+        )
 
     with patch("requests.post", side_effect=fake_post) as mock_post:
         result = pipeline.process_item(item, mock_spider)
 
-    assert mock_post.call_count == 2
-    user_message = captured_openrouter_payload["messages"][1]["content"]
-    assert "IA no Setor Público" in user_message
-    assert "Editais de pesquisa e desenvolvimento em inteligência artificial" in user_message
+    mock_post.assert_called_once()
+    sent_item = captured_payload["items"][0]
+    assert sent_item["matched_terms"] == [matched_term]
 
-    # Extrai o trecho do Edital enviado no prompt e verifica limite + abertura + contexto em ~8000
-    excerpt = user_message.split("Trecho do Edital:\n", 1)[1]
+    excerpt = sent_item["excerpt"]
     assert len(excerpt) <= 4000
     assert opening_marker in excerpt
     assert distant_context_before in excerpt
     assert matched_term.upper() in excerpt
     assert distant_context_after in excerpt
 
-    # Verifica persistência e approved_evaluations anexado ao item
-    assert captured_api_payload["evaluations"] == [
+    assert captured_payload["edital_url"] == item["url"]
+    assert result["approved_evaluations"] == [
         {
-            "edital_url": "https://oportunidades.sigepe.gov.br/edital/longo-8000",
+            "edital_url": item["url"],
             "interest_id": 21,
             "interest_updated_at": "2026-05-03T09:00:00+00:00",
             "stage_1_passed": True,
             "decision": "approved",
             "justification": "O Edital prevê projeto de inteligência artificial no setor público.",
+            "user_id": 4,
+            "interest_title": "IA no Setor Público",
         }
     ]
-    assert len(result["approved_evaluations"]) == 1
-    assert result["approved_evaluations"][0]["interest_id"] == 21
 
 
 def test_build_context_excerpt_respects_custom_small_max_length_and_merges_overlaps():
     p = RelevanceEvaluationPipeline(
-        api_base_url="https://fake-api.vercel.app",
+        api_base_url=API_BASE_URL,
         api_secret_key="secret",
-        openrouter_api_key="or-key",
         max_text_length=600,
     )
     prefix = "INICIO-DO-EDITAL-001 "
@@ -478,123 +520,187 @@ def test_build_context_excerpt_respects_custom_small_max_length_and_merges_overl
 
 
 # ─────────────────────────────────────────────────────────────────────────────
-# Falhas do OpenRouter seguras para retentativa (429, timeout, 5xx, JSON inválido)
+# Fatiamento em lotes da Etapa 2
 # ─────────────────────────────────────────────────────────────────────────────
 
-@pytest.mark.parametrize(
-    "failure_behavior",
-    [
-        "rate_limit_429",
-        "server_error_503",
-        "timeout",
-        "invalid_json",
-        "invalid_decision",
-        "empty_justification",
-    ],
-)
-def test_openrouter_failure_persists_nothing_for_failed_interest_but_completes_other_interests(
-    pipeline,
+def test_stage_2_splits_approved_pairs_into_configured_batches(mock_spider):
+    pipeline = RelevanceEvaluationPipeline(
+        api_base_url=API_BASE_URL,
+        api_secret_key="internal-secret-key",
+        batch_size=5,
+    )
+    edital_url = "https://oportunidades.sigepe.gov.br/edital/lotes"
+    pipeline.active_interests = [
+        _interest(index, user_id=10, title=f"Interesse {index}", triage_terms=["dados"])
+        for index in range(1, 13)
+    ]
+
+    item = EditalExtractor(url=edital_url, text="Edital com dados e analytics para o setor público.")
+    batch_sizes: list[int] = []
+
+    def fake_post(url, headers=None, data=None, timeout=None):
+        assert url == EVALUATE_URL
+        payload = json.loads(data)
+        batch_sizes.append(len(payload["items"]))
+        results = [
+            _stage2_result(
+                candidate["interest_id"],
+                status="evaluated",
+                decision="approved",
+                justification="Aprovado no lote.",
+                updated_at=candidate["interest_updated_at"],
+            )
+            for candidate in payload["items"]
+        ]
+        return _mock_http_response(_stage2_payload(edital_url, results))
+
+    with patch("requests.post", side_effect=fake_post) as mock_post:
+        result = pipeline.process_item(item, mock_spider)
+
+    assert batch_sizes == [5, 5, 2]
+    assert mock_post.call_count == 3
+    assert len(result["approved_evaluations"]) == 12
+    for index in range(1, 13):
+        assert (edital_url, index, "2026-05-01T12:00:00+00:00") in pipeline.evaluated_keys
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Respostas parciais: evaluated / reused / skipped_stale / failed
+# ─────────────────────────────────────────────────────────────────────────────
+
+def test_stage_2_handles_mixed_statuses_and_only_caches_successes(pipeline, mock_spider):
+    edital_url = "https://oportunidades.sigepe.gov.br/edital/mistos"
+    pipeline.active_interests = [
+        _interest(1, user_id=10, title="Aprovado agora", triage_terms=["dados"]),
+        _interest(2, user_id=11, title="Rejeitado agora", triage_terms=["dados"]),
+        _interest(3, user_id=12, title="Aprovado antes", triage_terms=["dados"]),
+        _interest(4, user_id=13, title="Desatualizado", triage_terms=["dados"]),
+        _interest(5, user_id=14, title="Falhou", triage_terms=["dados"]),
+    ]
+
+    item = EditalExtractor(url=edital_url, text="Edital sobre dados e analytics.")
+    results = [
+        _stage2_result(
+            1,
+            status="evaluated",
+            decision="approved",
+            justification="Relevante para dados.",
+        ),
+        _stage2_result(
+            2,
+            status="evaluated",
+            decision="rejected",
+            justification="Não trata de dados.",
+        ),
+        _stage2_result(
+            3,
+            status="reused",
+            decision="approved",
+            justification="Aprovado em execução anterior.",
+        ),
+        _stage2_result(4, status="skipped_stale"),
+        _stage2_result(5, status="failed", error="Timeout ao consultar o serviço de IA."),
+    ]
+
+    with patch("requests.post", return_value=_mock_http_response(_stage2_payload(edital_url, results))):
+        result = pipeline.process_item(item, mock_spider)
+
+    # evaluated/reused entram no cache (inclusive rejeições)
+    for interest_id in (1, 2, 3):
+        assert (edital_url, interest_id, "2026-05-01T12:00:00+00:00") in pipeline.evaluated_keys
+    # skipped_stale/failed ficam fora do cache para retentativa segura
+    assert (edital_url, 4, "2026-05-01T12:00:00+00:00") not in pipeline.evaluated_keys
+    assert (edital_url, 5, "2026-05-01T12:00:00+00:00") not in pipeline.evaluated_keys
+
+    assert [ev["interest_id"] for ev in result["approved_evaluations"]] == [1]
+    assert [ev["interest_id"] for ev in result["existing_approved_evaluations"]] == [3]
+    assert [ev["interest_title"] for ev in result["approved_evaluations"]] == ["Aprovado agora"]
+
+    mock_spider.logger.warning.assert_called_once()
+    mock_spider.logger.error.assert_called_once()
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Falhas HTTP/timeout de um lote não bloqueiam os demais e são retentáveis
+# ─────────────────────────────────────────────────────────────────────────────
+
+@pytest.mark.parametrize("failure_behavior", ["timeout", "http_500"])
+def test_stage_2_batch_failure_is_retry_safe_and_does_not_block_other_batches(
     mock_spider,
     failure_behavior: str,
 ):
+    pipeline = RelevanceEvaluationPipeline(
+        api_base_url=API_BASE_URL,
+        api_secret_key="internal-secret-key",
+        batch_size=3,
+    )
+    edital_url = "https://oportunidades.sigepe.gov.br/edital/falha-lote"
     pipeline.active_interests = [
-        {
-            "id": 31,
-            "user_id": 5,
-            "title": "Interesse que Falha no OpenRouter",
-            "description": "Editais de IA.",
-            "triage_terms": ["inteligência artificial"],
-            "updated_at": "2026-05-04T08:00:00+00:00",
-            "evaluations": [],
-        },
-        {
-            "id": 32,
-            "user_id": 6,
-            "title": "Interesse Rejeitado na Etapa 1",
-            "description": "Editais de agricultura familiar.",
-            "triage_terms": ["agroecologia"],
-            "updated_at": "2026-05-04T08:00:00+00:00",
-            "evaluations": [],
-        },
+        _interest(index, user_id=20, title=f"Interesse {index}", triage_terms=["dados"])
+        for index in range(1, 7)
     ]
 
-    item = EditalExtractor(
-        url="https://oportunidades.sigepe.gov.br/edital/retry-test",
-        text="Edital para pesquisa em inteligência artificial aplicada ao setor público.",
-    )
-
-    persisted_batches: list[dict] = []
+    item = EditalExtractor(url=edital_url, text="Edital com dados para o setor público.")
+    call_count = 0
 
     def fake_post(url, headers=None, data=None, timeout=None):
-        if url == RelevanceEvaluationPipeline.OPENROUTER_URL:
-            if failure_behavior == "rate_limit_429":
-                return _mock_http_response({"error": "rate limited"}, status_code=429)
-            if failure_behavior == "server_error_503":
-                return _mock_http_response({"error": "upstream down"}, status_code=503)
+        nonlocal call_count
+        assert url == EVALUATE_URL
+        call_count += 1
+        payload = json.loads(data)
+        if call_count == 1:
             if failure_behavior == "timeout":
-                raise requests.Timeout("OpenRouter timeout")
-            if failure_behavior == "invalid_json":
-                return _openrouter_json_response("Não consegui formatar JSON.")
-            if failure_behavior == "invalid_decision":
-                return _openrouter_json_response(
-                    json.dumps({"decision": "talvez", "justification": "Incerto."})
-                )
-            if failure_behavior == "empty_justification":
-                return _openrouter_json_response(
-                    json.dumps({"decision": "approved", "justification": "   "})
-                )
-        if url == "https://fake-api.vercel.app/api/internal/relevance-evaluations":
-            persisted_batches.append(json.loads(data))
-            return _mock_http_response({"saved": 1, "skipped": 0, "total": 1}, status_code=201)
-        raise AssertionError(f"URL inesperada: {url}")
+                raise requests.Timeout("API timeout")
+            return _mock_http_response({"detail": "erro"}, status_code=500)
+        results = [
+            _stage2_result(
+                candidate["interest_id"],
+                status="evaluated",
+                decision="approved",
+                justification="Aprovado após recuperação.",
+                updated_at=candidate["interest_updated_at"],
+            )
+            for candidate in payload["items"]
+        ]
+        return _mock_http_response(_stage2_payload(edital_url, results))
 
     with patch("requests.post", side_effect=fake_post):
         result = pipeline.process_item(item, mock_spider)
 
-    assert result is item
+    assert call_count == 2
     mock_spider.logger.error.assert_called_once()
 
-    # Apenas o Interesse 32 (Etapa 1) foi persistido; o Interesse 31 ficou pendente para retentativa
-    assert len(persisted_batches) == 1
-    saved_evals = persisted_batches[0]["evaluations"]
-    assert len(saved_evals) == 1
-    assert saved_evals[0]["interest_id"] == 32
-    assert saved_evals[0]["stage_1_passed"] is False
-    assert saved_evals[0]["decision"] == "rejected"
-
-    # Par com falha NÃO foi marcado como avaliado em memória (permite retentativa)
-    assert (
-        "https://oportunidades.sigepe.gov.br/edital/retry-test",
-        31,
-        "2026-05-04T08:00:00+00:00",
-    ) not in pipeline.evaluated_keys
-    # Par concluído FOI marcado como avaliado em memória
-    assert (
-        "https://oportunidades.sigepe.gov.br/edital/retry-test",
-        32,
-        "2026-05-04T08:00:00+00:00",
-    ) in pipeline.evaluated_keys
+    # Primeiro lote (1..3) não entra no cache; segundo lote (4..6) entra normalmente
+    for interest_id in (1, 2, 3):
+        assert (edital_url, interest_id, "2026-05-01T12:00:00+00:00") not in pipeline.evaluated_keys
+    for interest_id in (4, 5, 6):
+        assert (edital_url, interest_id, "2026-05-01T12:00:00+00:00") in pipeline.evaluated_keys
+    assert [ev["interest_id"] for ev in result["approved_evaluations"]] == [4, 5, 6]
 
 
-def test_missing_openrouter_api_key_is_retry_safe_and_makes_zero_openrouter_calls(mock_spider):
-    p = RelevanceEvaluationPipeline(
-        api_base_url="https://fake-api.vercel.app",
-        api_secret_key="internal-secret-key",
-        openrouter_api_key="",
-    )
+def test_stage_2_incomplete_result_is_not_cached(pipeline, mock_spider):
+    edital_url = "https://oportunidades.sigepe.gov.br/edital/incompleto"
+    pipeline.active_interests = [_interest(1, user_id=30, title="Dados", triage_terms=["dados"])]
+    item = EditalExtractor(url=edital_url, text="Edital sobre dados.")
+
+    results = [
+        _stage2_result(1, status="evaluated", decision="approved", justification="   "),
+    ]
+    with patch("requests.post", return_value=_mock_http_response(_stage2_payload(edital_url, results))):
+        result = pipeline.process_item(item, mock_spider)
+
+    assert result["approved_evaluations"] == []
+    assert (edital_url, 1, "2026-05-01T12:00:00+00:00") not in pipeline.evaluated_keys
+    mock_spider.logger.error.assert_called_once()
+
+
+def test_missing_api_config_is_retry_safe_and_makes_zero_http_calls(mock_spider):
+    p = RelevanceEvaluationPipeline(api_base_url="", api_secret_key="")
     p.active_interests = [
-        {
-            "id": 41,
-            "user_id": 7,
-            "title": "Segurança",
-            "description": "Editais de cibersegurança.",
-            "triage_terms": ["cibersegurança"],
-            "updated_at": "2026-05-04T10:00:00+00:00",
-            "evaluations": [],
-        }
+        _interest(41, user_id=7, title="Segurança", triage_terms=["cibersegurança"])
     ]
     item = EditalExtractor(
-        url="https://oportunidades.sigepe.gov.br/edital/no-or-key",
+        url="https://oportunidades.sigepe.gov.br/edital/no-api-key",
         text="Edital para especialistas em cibersegurança governamental.",
     )
 
@@ -606,23 +712,15 @@ def test_missing_openrouter_api_key_is_retry_safe_and_makes_zero_openrouter_call
     mock_post.assert_not_called()
     mock_spider.logger.error.assert_called_once()
     assert (
-        "https://oportunidades.sigepe.gov.br/edital/no-or-key",
+        "https://oportunidades.sigepe.gov.br/edital/no-api-key",
         41,
-        "2026-05-04T10:00:00+00:00",
+        "2026-05-01T12:00:00+00:00",
     ) not in p.evaluated_keys
 
 
 def test_persistence_api_failure_does_not_crash_or_mark_pairs_as_evaluated(pipeline, mock_spider):
     pipeline.active_interests = [
-        {
-            "id": 51,
-            "user_id": 8,
-            "title": "Cultura",
-            "description": "Editais culturais.",
-            "triage_terms": ["museu"],
-            "updated_at": "2026-05-04T11:00:00+00:00",
-            "evaluations": [],
-        }
+        _interest(51, user_id=8, title="Cultura", triage_terms=["museu"])
     ]
     item = EditalExtractor(
         url="https://oportunidades.sigepe.gov.br/edital/persist-fail",
@@ -638,5 +736,5 @@ def test_persistence_api_failure_does_not_crash_or_mark_pairs_as_evaluated(pipel
     assert (
         "https://oportunidades.sigepe.gov.br/edital/persist-fail",
         51,
-        "2026-05-04T11:00:00+00:00",
+        "2026-05-01T12:00:00+00:00",
     ) not in pipeline.evaluated_keys

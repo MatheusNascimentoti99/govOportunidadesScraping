@@ -243,96 +243,6 @@ class NotificationDedupPipeline:
         return item
 
 
-class OpenRouterResumePipeline:
-    """Chama a API do OpenRouter para resumir o texto do edital em português.
-
-    Insere o resumo no campo ``summary`` do item para que o
-    ``NotificationPipeline`` possa incluí-lo no corpo do e-mail.
-    Funciona apenas para itens que já possuem ``matched_keywords``.
-    """
-
-    OPENROUTER_URL = "https://openrouter.ai/api/v1/chat/completions"
-
-    def __init__(self, api_key: str, model: str, max_text_length: int):
-        self.api_key = api_key
-        self.model = model
-        self.max_text_length = max_text_length
-
-    @classmethod
-    def from_crawler(cls, crawler):
-        return cls(
-            api_key=crawler.settings.get("OPENROUTER_API_KEY", ""),
-            model=crawler.settings.get("OPENROUTER_MODEL", "deepseek/deepseek-chat-v3-0324:free"),
-            max_text_length=crawler.settings.getint("OPENROUTER_MAX_TEXT_LENGTH", 4000),
-        )
-
-    def process_item(self, item, spider):
-        adapter = ItemAdapter(item)
-
-        # Só resume itens que tiverem keywords correspondentes
-        if not adapter.get("matched_keywords"):
-            return item
-
-        if not self.api_key:
-            spider.logger.warning(
-                "OpenRouterResumePipeline: OPENROUTER_API_KEY não configurada; "
-                "pulando resumo."
-            )
-            return item
-
-        text = (adapter.get("text") or "")[:self.max_text_length]
-        if not text.strip():
-            return item
-
-        try:
-            summary = self._summarize(text)
-            adapter["summary"] = summary
-            spider.logger.info(
-                f"OpenRouterResumePipeline: resumo gerado ({len(summary)} chars) "
-                f"para {adapter.get('url')}"
-            )
-        except Exception as e:
-            spider.logger.error(
-                f"OpenRouterResumePipeline: falha ao resumir edital: {e}"
-            )
-
-        return item
-
-    def _summarize(self, text: str) -> str:
-        headers = {
-            "Authorization": f"Bearer {self.api_key}"
-        }
-        payload = {
-            "model": self.model,
-            "messages": [
-                {
-                    "role": "system",
-                    "content": (
-                        "Você é um assistente especializado resumo de textos de oportunidades de vagas"
-                        "do governo brasileiro. Resuma o texto do edital de forma "
-                        "clara e objetiva em português, destacando: objeto da "
-                        "oportunidade, local, data de abertura, data de fechamento, "
-                        "das propostas, e requisitos principais. Máximo 300 palavras."
-                        "O texto deve ser formatado para e-mail."
-                    ),
-                },
-                {
-                    "role": "user",
-                    "content": f"Resuma o seguinte edital:\n\n{text}",
-                },
-            ],
-        }
-        response = requests.post(
-            self.OPENROUTER_URL,
-            headers=headers,
-            data=json.dumps(payload),
-            timeout=60,
-        )
-        response.raise_for_status()
-        data = response.json()
-        return data["choices"][0]["message"]["content"].strip()
-
-
 def _read_crawler_setting(crawler, key: str, default: str = "") -> str:
     """Lê configuração do Scrapy com fallback para variável de ambiente."""
     raw = crawler.settings.get(key)
@@ -370,7 +280,7 @@ class ConsolidatedNotificationPipeline:
             api_secret_key=_read_crawler_setting(crawler, "API_SECRET_KEY"),
             max_text_length=int(
                 _read_crawler_setting(
-                    crawler, "OPENROUTER_MAX_TEXT_LENGTH", str(cls.DEFAULT_MAX_TEXT_LENGTH)
+                    crawler, "EDITAL_MAX_TEXT_LENGTH", str(cls.DEFAULT_MAX_TEXT_LENGTH)
                 )
             ),
         )
@@ -544,6 +454,10 @@ class RelevanceEvaluationPipeline:
     """
     Pipeline de Avaliação de Relevância em duas etapas com reaproveitamento por versão.
 
+    A IA é consultada exclusivamente pela API interna: o crawler executa a triagem
+    local (Etapa 1), recorta o contexto do Edital e delega o julgamento semântico
+    (Etapa 2) em lotes para ``POST /api/internal/relevance-evaluations/evaluate``.
+
     Fluxo:
       1. ``open_spider``: carrega os Interesses ativos de Usuários aprovados e as
          Avaliações de Relevância já persistidas para a versão atual (`updated_at`)
@@ -551,18 +465,27 @@ class RelevanceEvaluationPipeline:
       2. ``process_item``: para cada Edital com texto extraível e cada Interesse ativo:
          - Reaproveita decisões já persistidas para `(edital_url, interest_id, updated_at)`.
          - Etapa 1 (triagem rápida): busca case-insensitive de `triage_terms` no texto.
-           Se nenhum termo casar, registra rejeição sem chamar o OpenRouter.
-         - Etapa 2 (julgamento semântico): monta trecho limitado a `OPENROUTER_MAX_TEXT_LENGTH`
-           combinando início do Edital e janelas ao redor dos termos encontrados, e consulta
-           o OpenRouter para obter decisão (`approved`/`rejected`) e justificativa em português.
-           Em caso de falha do LLM (rede, timeout, 429, 5xx ou JSON inválido), não grava
-           avaliação para permitir retentativa no próximo crawl.
-      3. Persiste o lote de novas avaliações via ``POST /api/internal/relevance-evaluations``.
+           Se nenhum termo casar, registra rejeição sem chamar a IA.
+         - Etapa 2 (julgamento semântico): monta trecho limitado a `EDITAL_MAX_TEXT_LENGTH`
+           combinando início do Edital e janelas ao redor dos termos encontrados; os
+           pares aprovados na Etapa 1 do mesmo Edital são fatiados em lotes de
+           `RELEVANCE_EVAL_BATCH_SIZE` e enviados à API interna, que consulta a IA e
+           persiste cada resultado válido.
+      3. Persiste as rejeições da Etapa 1 via ``POST /api/internal/relevance-evaluations``.
+
+    Resultados da Etapa 2:
+      - ``evaluated`` e ``reused`` entram no cache em memória e, quando a decisão for
+        ``approved``, alimentam a Notificação consolidada.
+      - ``skipped_stale`` é registrado em log e ignorado (a versão atual do Interesse
+        será carregada no próximo crawl).
+      - ``failed`` e falhas HTTP/timeout do lote não entram no cache, permitindo
+        retentativa automática em execuções futuras sem bloquear os demais lotes.
     """
 
-    OPENROUTER_URL = "https://openrouter.ai/api/v1/chat/completions"
-    DEFAULT_MODEL = "deepseek/deepseek-chat-v3-0324:free"
     DEFAULT_MAX_TEXT_LENGTH = 4000
+    DEFAULT_BATCH_SIZE = 5
+    # Limite máximo aceito por Stage2EvaluationBatchRequest na API interna.
+    MAX_BATCH_SIZE = 10
     EXCERPT_SEPARATOR = "\n[...]\n"
     STAGE_1_REJECTION_JUSTIFICATION = "Nenhum termo de triagem encontrado no texto do Edital."
 
@@ -570,15 +493,13 @@ class RelevanceEvaluationPipeline:
         self,
         api_base_url: str,
         api_secret_key: str,
-        openrouter_api_key: str,
-        openrouter_model: str = DEFAULT_MODEL,
         max_text_length: int = DEFAULT_MAX_TEXT_LENGTH,
+        batch_size: int = DEFAULT_BATCH_SIZE,
     ):
         self.api_base_url = (api_base_url or "").strip().rstrip("/")
         self.api_secret_key = (api_secret_key or "").strip()
-        self.openrouter_api_key = (openrouter_api_key or "").strip()
-        self.openrouter_model = (openrouter_model or self.DEFAULT_MODEL).strip()
         self.max_text_length = max(1, int(max_text_length))
+        self.batch_size = max(1, min(int(batch_size), self.MAX_BATCH_SIZE))
         self.active_interests: list[dict] = []
         self.evaluated_keys: set[tuple[str, int, str]] = set()
         self.existing_evaluations: dict[tuple[str, int, str], dict] = {}
@@ -588,13 +509,14 @@ class RelevanceEvaluationPipeline:
         return cls(
             api_base_url=_read_crawler_setting(crawler, "API_BASE_URL"),
             api_secret_key=_read_crawler_setting(crawler, "API_SECRET_KEY"),
-            openrouter_api_key=_read_crawler_setting(crawler, "OPENROUTER_API_KEY"),
-            openrouter_model=_read_crawler_setting(
-                crawler, "OPENROUTER_MODEL", cls.DEFAULT_MODEL
-            ),
             max_text_length=int(
                 _read_crawler_setting(
-                    crawler, "OPENROUTER_MAX_TEXT_LENGTH", str(cls.DEFAULT_MAX_TEXT_LENGTH)
+                    crawler, "EDITAL_MAX_TEXT_LENGTH", str(cls.DEFAULT_MAX_TEXT_LENGTH)
+                )
+            ),
+            batch_size=int(
+                _read_crawler_setting(
+                    crawler, "RELEVANCE_EVAL_BATCH_SIZE", str(cls.DEFAULT_BATCH_SIZE)
                 )
             ),
         )
@@ -669,8 +591,9 @@ class RelevanceEvaluationPipeline:
             adapter["existing_approved_evaluations"] = []
             return item
 
-        new_evaluations: list[dict] = []
+        stage_1_rejections: list[dict] = []
         existing_approved_evaluations: list[dict] = []
+        stage_2_candidates: list[dict] = []
 
         for interest in self.active_interests:
             interest_id = interest["id"]
@@ -695,7 +618,7 @@ class RelevanceEvaluationPipeline:
             matched_terms = self._match_triage_terms(text, interest.get("triage_terms") or [])
 
             if not matched_terms:
-                new_evaluations.append(
+                stage_1_rejections.append(
                     {
                         "edital_url": url,
                         "interest_id": interest_id,
@@ -707,56 +630,45 @@ class RelevanceEvaluationPipeline:
                 )
                 continue
 
-            excerpt = self._build_context_excerpt(text, matched_terms)
-            judgment = self._evaluate_with_openrouter(
-                interest=interest,
-                excerpt=excerpt,
-                matched_terms=matched_terms,
-                edital_url=url,
-                spider=spider,
-            )
-            if judgment is None:
-                # Falha segura para retentativa: não grava nem persiste avaliação para este par
-                continue
-
-            decision, justification = judgment
-            new_evaluations.append(
+            stage_2_candidates.append(
                 {
-                    "edital_url": url,
+                    "interest": interest,
                     "interest_id": interest_id,
                     "interest_updated_at": updated_at,
-                    "stage_1_passed": True,
-                    "decision": decision,
-                    "justification": justification,
+                    "matched_terms": matched_terms,
+                    "excerpt": self._build_context_excerpt(text, matched_terms),
                 }
             )
 
+        if stage_1_rejections and self._persist_evaluations(stage_1_rejections, spider):
+            for ev in stage_1_rejections:
+                key = (
+                    ev["edital_url"],
+                    ev["interest_id"],
+                    _normalize_timestamp(ev["interest_updated_at"]),
+                )
+                self.evaluated_keys.add(key)
+                self.existing_evaluations[key] = ev
+
         approved_evaluations: list[dict] = []
-        if new_evaluations:
+        reused_approved_evaluations: list[dict] = []
+        if stage_2_candidates:
             interests_by_id = {
                 interest["id"]: interest for interest in self.active_interests
             }
-            if self._persist_evaluations(new_evaluations, spider):
-                for ev in new_evaluations:
-                    key = (
-                        ev["edital_url"],
-                        ev["interest_id"],
-                        _normalize_timestamp(ev["interest_updated_at"]),
-                    )
-                    self.evaluated_keys.add(key)
-                    self.existing_evaluations[key] = ev
-                    if ev["decision"] == "approved":
-                        interest = interests_by_id.get(ev["interest_id"], {})
-                        approved_evaluations.append(
-                            {
-                                **ev,
-                                "user_id": interest.get("user_id"),
-                                "interest_title": interest.get("title", ""),
-                            }
-                        )
+            approved_evaluations, reused_approved_evaluations = (
+                self._evaluate_stage_2_batches(
+                    edital_url=url,
+                    candidates=stage_2_candidates,
+                    interests_by_id=interests_by_id,
+                    spider=spider,
+                )
+            )
 
         adapter["approved_evaluations"] = approved_evaluations
-        adapter["existing_approved_evaluations"] = existing_approved_evaluations
+        adapter["existing_approved_evaluations"] = (
+            existing_approved_evaluations + reused_approved_evaluations
+        )
         return item
 
     # ──────────────────────────────────────────────────────────────────────────
@@ -880,119 +792,197 @@ class RelevanceEvaluationPipeline:
             excerpt = excerpt[:max_len]
         return excerpt
 
-    @staticmethod
-    def _parse_llm_judgment(content: str) -> tuple[str, str]:
-        """Faz parse defensivo do JSON retornado pelo OpenRouter e valida decisão e justificativa."""
-        if not isinstance(content, str) or not content.strip():
-            raise ValueError("Resposta vazia do OpenRouter.")
-
-        cleaned = content.strip()
-        fence_match = re.match(
-            r"^```(?:json)?\s*(.*?)\s*```$",
-            cleaned,
-            flags=re.IGNORECASE | re.DOTALL,
-        )
-        if fence_match:
-            cleaned = fence_match.group(1).strip()
-
-        try:
-            parsed = json.loads(cleaned)
-        except json.JSONDecodeError:
-            start_idx = cleaned.find("{")
-            end_idx = cleaned.rfind("}")
-            if start_idx == -1 or end_idx == -1 or end_idx <= start_idx:
-                raise
-            parsed = json.loads(cleaned[start_idx : end_idx + 1])
-
-        if not isinstance(parsed, dict):
-            raise ValueError("Resposta JSON do OpenRouter não é um objeto.")
-
-        decision_raw = parsed.get("decision")
-        if not isinstance(decision_raw, str):
-            raise ValueError("Campo 'decision' ausente ou inválido na resposta do OpenRouter.")
-        decision = decision_raw.strip().lower()
-        if decision not in {"approved", "rejected"}:
-            raise ValueError(f"Decisão inválida retornada pelo OpenRouter: {decision_raw!r}")
-
-        justification_raw = parsed.get("justification")
-        if not isinstance(justification_raw, str) or not justification_raw.strip():
-            raise ValueError("Campo 'justification' ausente ou vazio na resposta do OpenRouter.")
-        justification = justification_raw.strip()
-
-        return decision, justification
-
-    def _evaluate_with_openrouter(
+    def _evaluate_stage_2_batches(
         self,
         *,
-        interest: dict,
-        excerpt: str,
-        matched_terms: list[str],
         edital_url: str,
+        candidates: list[dict],
+        interests_by_id: dict[int, dict],
         spider,
-    ) -> tuple[str, str] | None:
-        """Executa o julgamento semântico (Etapa 2) no OpenRouter; retorna None em falhas."""
-        interest_id = interest.get("id")
-        if not self.openrouter_api_key:
+    ) -> tuple[list[dict], list[dict]]:
+        """Envia os pares aprovados na Etapa 1 à API interna em lotes e processa cada desfecho.
+
+        Retorna ``(approved_evaluations, reused_approved_evaluations)`` para alimentar a
+        Notificação consolidada. Falhas HTTP/timeout e itens ``failed`` não são cacheados,
+        permitindo retentativa automática no próximo crawl.
+        """
+        approved_evaluations: list[dict] = []
+        reused_approved_evaluations: list[dict] = []
+
+        if not self.api_base_url or not self.api_secret_key:
             spider.logger.error(
-                "RelevanceEvaluationPipeline: OPENROUTER_API_KEY não configurada; "
-                "avaliação semântica do Interesse %s para %s será retentada em execução futura.",
-                interest_id,
+                "RelevanceEvaluationPipeline: API_BASE_URL ou API_SECRET_KEY ausentes; "
+                "Etapa 2 do Edital %s não será executada e será retentada em execução futura.",
                 edital_url,
             )
-            return None
+            return approved_evaluations, reused_approved_evaluations
 
-        headers = {
-            "Authorization": f"Bearer {self.openrouter_api_key}",
-            "Content-Type": "application/json",
-            "HTTP-Referer": "https://github.com/MatheusNascimentoti99/govOportunidadesScraping",
-            "X-Title": "GovOportunidades Crawler",
-        }
-        payload = {
-            "model": self.openrouter_model,
-            "messages": [
-                {
-                    "role": "system",
-                    "content": (
-                        "Você é um avaliador especializado em Editais e oportunidades do governo brasileiro. "
-                        "Realize a Avaliação de Relevância comparando o Interesse do Usuário com o trecho do Edital. "
-                        "Responda EXCLUSIVAMENTE com um JSON válido contendo as chaves "
-                        '"decision" ("approved" ou "rejected") e "justification" (justificativa objetiva em português). '
-                        'Use "approved" somente quando o Edital corresponder ao critério do Interesse; '
-                        'caso contrário, use "rejected".'
-                    ),
-                },
-                {
-                    "role": "user",
-                    "content": (
-                        f"Interesse do Usuário:\n"
-                        f"- Título: {interest.get('title', '')}\n"
-                        f"- Descrição: {interest.get('description', '')}\n"
-                        f"- Termos de triagem encontrados: {', '.join(matched_terms)}\n\n"
-                        f"Trecho do Edital:\n{excerpt}"
-                    ),
-                },
-            ],
-        }
+        endpoint = f"{self.api_base_url}/api/internal/relevance-evaluations/evaluate"
+        for start in range(0, len(candidates), self.batch_size):
+            batch = candidates[start : start + self.batch_size]
+            payload = {
+                "edital_url": edital_url,
+                "items": [
+                    {
+                        "interest_id": candidate["interest_id"],
+                        "interest_updated_at": candidate["interest_updated_at"],
+                        "matched_terms": candidate["matched_terms"],
+                        "excerpt": candidate["excerpt"],
+                    }
+                    for candidate in batch
+                ],
+            }
+            try:
+                resp = requests.post(
+                    endpoint,
+                    headers={
+                        "X-API-Key": self.api_secret_key,
+                        "Content-Type": "application/json",
+                    },
+                    data=json.dumps(payload),
+                    timeout=60,
+                )
+                resp.raise_for_status()
+                data = resp.json()
+            except Exception as e:
+                spider.logger.error(
+                    "RelevanceEvaluationPipeline: falha na Etapa 2 para o lote de %d Interesse(s) "
+                    "do Edital %s (será retentado em execução futura): %s",
+                    len(batch),
+                    edital_url,
+                    e,
+                )
+                continue
 
-        try:
-            resp = requests.post(
-                self.OPENROUTER_URL,
-                headers=headers,
-                data=json.dumps(payload),
-                timeout=60,
+            results = data.get("results") if isinstance(data, dict) else None
+            if not isinstance(results, list):
+                spider.logger.error(
+                    "RelevanceEvaluationPipeline: resposta inválida da Etapa 2 para o Edital %s; "
+                    "lote de %d Interesse(s) será retentado em execução futura.",
+                    edital_url,
+                    len(batch),
+                )
+                continue
+
+            self._process_stage_2_results(
+                edital_url=edital_url,
+                results=results,
+                interests_by_id=interests_by_id,
+                approved_evaluations=approved_evaluations,
+                reused_approved_evaluations=reused_approved_evaluations,
+                spider=spider,
             )
-            resp.raise_for_status()
-            data = resp.json()
-            content = data["choices"][0]["message"]["content"]
-            return self._parse_llm_judgment(content)
-        except Exception as e:
-            spider.logger.error(
-                "RelevanceEvaluationPipeline: falha na Etapa 2 (OpenRouter) para Interesse %s e Edital %s: %s",
-                interest_id,
-                edital_url,
-                e,
-            )
-            return None
+
+        return approved_evaluations, reused_approved_evaluations
+
+    def _process_stage_2_results(
+        self,
+        *,
+        edital_url: str,
+        results: list[dict],
+        interests_by_id: dict[int, dict],
+        approved_evaluations: list[dict],
+        reused_approved_evaluations: list[dict],
+        spider,
+    ) -> None:
+        """Atualiza o cache em memória e as aprovações conforme o desfecho de cada item."""
+        for result in results:
+            if not isinstance(result, dict):
+                spider.logger.warning(
+                    "RelevanceEvaluationPipeline: item inválido na resposta da Etapa 2 do Edital %s; ignorando.",
+                    edital_url,
+                )
+                continue
+
+            interest_id = result.get("interest_id")
+            status_value = result.get("status")
+            if interest_id is None:
+                spider.logger.warning(
+                    "RelevanceEvaluationPipeline: item sem 'interest_id' na resposta da Etapa 2 do Edital %s; ignorando.",
+                    edital_url,
+                )
+                continue
+
+            if status_value == "skipped_stale":
+                spider.logger.warning(
+                    "RelevanceEvaluationPipeline: Interesse %s está desatualizado (skipped_stale) para o Edital %s; "
+                    "a versão atual será avaliada no próximo crawl.",
+                    interest_id,
+                    edital_url,
+                )
+                continue
+
+            if status_value == "failed":
+                spider.logger.error(
+                    "RelevanceEvaluationPipeline: falha ao avaliar o Interesse %s para o Edital %s na Etapa 2 "
+                    "(será retentado em execução futura): %s",
+                    interest_id,
+                    edital_url,
+                    result.get("error") or "erro desconhecido",
+                )
+                continue
+
+            if status_value not in {"evaluated", "reused"}:
+                spider.logger.warning(
+                    "RelevanceEvaluationPipeline: status desconhecido %r para o Interesse %s no Edital %s; ignorando.",
+                    status_value,
+                    interest_id,
+                    edital_url,
+                )
+                continue
+
+            decision = result.get("decision")
+            justification = result.get("justification")
+            if (
+                decision not in {"approved", "rejected"}
+                or not isinstance(justification, str)
+                or not justification.strip()
+            ):
+                spider.logger.error(
+                    "RelevanceEvaluationPipeline: resultado incompleto (%r) para o Interesse %s no Edital %s "
+                    "na Etapa 2 (será retentado em execução futura).",
+                    status_value,
+                    interest_id,
+                    edital_url,
+                )
+                continue
+
+            interest_updated_at = result.get("interest_updated_at")
+            if interest_updated_at is None:
+                spider.logger.error(
+                    "RelevanceEvaluationPipeline: resultado sem 'interest_updated_at' para o Interesse %s "
+                    "no Edital %s na Etapa 2; ignorando.",
+                    interest_id,
+                    edital_url,
+                )
+                continue
+
+            norm_updated_at = _normalize_timestamp(interest_updated_at)
+            evaluation = {
+                "edital_url": edital_url,
+                "interest_id": interest_id,
+                "interest_updated_at": interest_updated_at,
+                "stage_1_passed": True,
+                "decision": decision,
+                "justification": justification,
+            }
+            key = (edital_url, interest_id, norm_updated_at)
+            self.evaluated_keys.add(key)
+            self.existing_evaluations[key] = evaluation
+
+            if decision != "approved":
+                continue
+
+            interest = interests_by_id.get(interest_id, {})
+            approved_entry = {
+                **evaluation,
+                "user_id": interest.get("user_id"),
+                "interest_title": interest.get("title", ""),
+            }
+            if status_value == "evaluated":
+                approved_evaluations.append(approved_entry)
+            else:
+                reused_approved_evaluations.append(approved_entry)
 
     # ──────────────────────────────────────────────────────────────────────────
     # Persistência em lote na API interna
