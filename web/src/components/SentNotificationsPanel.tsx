@@ -57,12 +57,12 @@ function parseEditalLink(rawUrl: string): EditalLink {
   }
 }
 
-function EditalCell({ url }: { url: string }) {
+function EditalCell({ url, id }: { url: string; id: string }) {
   const { href, label } = parseEditalLink(url);
 
   if (!href) {
     return (
-      <span className="edital-link-fallback" title={url}>
+      <span id={id} className="edital-link-fallback" title={url}>
         {label}
       </span>
     );
@@ -70,6 +70,7 @@ function EditalCell({ url }: { url: string }) {
 
   return (
     <a
+      id={id}
       className="edital-link"
       href={href}
       target="_blank"
@@ -81,37 +82,70 @@ function EditalCell({ url }: { url: string }) {
   );
 }
 
-function MatchedInterestsCell({ interests }: { interests: MatchedNotificationInterest[] }) {
+function MatchedInterestsCell({
+  interests,
+  editalElementId,
+}: {
+  interests: MatchedNotificationInterest[];
+  editalElementId: string;
+}) {
   if (interests.length === 0) {
     return <span className="muted-action">Interesse removido</span>;
   }
 
   return (
-    <ul className="matched-interests" aria-label="Interesses relacionados">
-      {interests.map((interest) => {
-        const meta = INTEREST_STATUS_META[interest.status];
-        return (
-          <li key={interest.interest_id} className="matched-interest">
-            <span className="term-chip">{interest.title}</span>
-            <span className={meta.className}>{meta.label}</span>
-          </li>
-        );
-      })}
-    </ul>
+    <div className="matched-interests-cell">
+      <ul className="matched-interests" aria-label="Interesses relacionados">
+        {interests.map((interest) => {
+          const meta = INTEREST_STATUS_META[interest.status];
+          return (
+            <li key={interest.interest_id} className="matched-interest">
+              <span className="term-chip">{interest.title}</span>
+              <span className={meta.className}>{meta.label}</span>
+            </li>
+          );
+        })}
+      </ul>
+      <details className="justifications-disclosure">
+        <summary className="justifications-summary" aria-describedby={editalElementId}>
+          {`Ver justificativas (${interests.length})`}
+        </summary>
+        <ul className="justifications-list" aria-label="Justificativas da Inteligência Artificial">
+          {interests.map((interest) => {
+            const justification = (interest.justification ?? "").trim();
+            return (
+              <li key={interest.interest_id} className="justification-item">
+                <strong className="justification-interest-title">{interest.title}</strong>
+                {justification ? (
+                  <p className="justification-text">{justification}</p>
+                ) : (
+                  <p className="muted-action">Sem justificativa registrada.</p>
+                )}
+              </li>
+            );
+          })}
+        </ul>
+      </details>
+    </div>
   );
 }
 
 function SentNotificationRow({ notification }: { notification: SentNotification }) {
+  const editalElementId = `notification-edital-${notification.id}`;
+
   return (
     <tr>
       <td className="sent-at-cell">
         <time dateTime={notification.sent_at}>{formatSentAt(notification.sent_at)}</time>
       </td>
       <td>
-        <EditalCell url={notification.edital_url} />
+        <EditalCell id={editalElementId} url={notification.edital_url} />
       </td>
       <td>
-        <MatchedInterestsCell interests={notification.matched_interests} />
+        <MatchedInterestsCell
+          interests={notification.matched_interests}
+          editalElementId={editalElementId}
+        />
       </td>
     </tr>
   );

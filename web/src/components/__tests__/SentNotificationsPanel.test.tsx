@@ -127,18 +127,24 @@ describe("SentNotificationsPanel — Histórico de Editais enviados", () => {
     expect(editalLink).toHaveAttribute("rel", "noopener noreferrer");
     expect(editalLink).toHaveAttribute("title", SAMPLE_NOTIFICATIONS[0].edital_url);
 
+    const relatedInterestsList = within(firstRow!).getByRole("list", {
+      name: "Interesses relacionados",
+    });
     expect(
-      within(firstRow!).getByText("Inteligência Artificial no Setor Público"),
+      within(relatedInterestsList).getByText("Inteligência Artificial no Setor Público"),
     ).toBeInTheDocument();
-    expect(within(firstRow!).getByText("Ativo")).toBeInTheDocument();
-    expect(within(firstRow!).getByText("Infraestrutura e Saneamento")).toBeInTheDocument();
-    expect(within(firstRow!).getByText("Pausado")).toBeInTheDocument();
+    expect(within(relatedInterestsList).getByText("Ativo")).toBeInTheDocument();
+    expect(
+      within(relatedInterestsList).getByText("Infraestrutura e Saneamento"),
+    ).toBeInTheDocument();
+    expect(within(relatedInterestsList).getByText("Pausado")).toBeInTheDocument();
 
     const secondRow = screen.getByRole("link", {
       name: "https://example.com/editais/sem-id-numerico",
     }).closest("tr");
     expect(secondRow).not.toBeNull();
     expect(within(secondRow!).getByText("Interesse removido")).toBeInTheDocument();
+    expect(within(secondRow!).queryByText(/ver justificativas/i)).not.toBeInTheDocument();
 
     expect(screen.queryByRole("link", { name: "javascript:alert(1)" })).not.toBeInTheDocument();
     expect(screen.getByText("javascript:alert(1)")).toBeInTheDocument();
@@ -431,5 +437,164 @@ describe("SentNotificationsPanel — Histórico de Editais enviados", () => {
     await user.click(screen.getByRole("button", { name: /^anterior$/i }));
     expect(await screen.findByText("Exibindo 1–20 de 25")).toBeInTheDocument();
     expect(screen.getByRole("table")).toBeInTheDocument();
+  });
+
+  it("exibe disclosure fechado por padrão e lista múltiplos Interesses com justificativas ao abrir", async () => {
+    mockFetch({
+      notifications: SAMPLE_NOTIFICATIONS,
+      total: 3,
+      limit: 20,
+      offset: 0,
+    });
+    const user = userEvent.setup();
+
+    render(<SentNotificationsPanel />);
+
+    const firstRow = (await screen.findByText("Edital #7415")).closest("tr");
+    expect(firstRow).not.toBeNull();
+
+    const summary = within(firstRow!).getByText("Ver justificativas (2)");
+    expect(summary.tagName).toBe("SUMMARY");
+    expect(summary).toBeVisible();
+
+    const details = summary.closest("details");
+    expect(details).not.toBeNull();
+    expect(details).not.toHaveAttribute("open");
+
+    expect(
+      within(firstRow!).getByText("O Edital trata de IA aplicada à gestão pública."),
+    ).not.toBeVisible();
+    expect(within(firstRow!).getByText("O Edital inclui obras de saneamento.")).not.toBeVisible();
+
+    const secondRow = screen.getByRole("link", {
+      name: "https://example.com/editais/sem-id-numerico",
+    }).closest("tr");
+    expect(secondRow).not.toBeNull();
+    expect(within(secondRow!).queryByText(/ver justificativas/i)).not.toBeInTheDocument();
+
+    await user.click(summary);
+    expect(details).toHaveAttribute("open");
+
+    const justificationsList = within(firstRow!).getByRole("list", {
+      name: "Justificativas da Inteligência Artificial",
+    });
+    expect(justificationsList).toBeVisible();
+    expect(
+      within(justificationsList).getByText("Inteligência Artificial no Setor Público"),
+    ).toBeVisible();
+    expect(
+      within(justificationsList).getByText("O Edital trata de IA aplicada à gestão pública."),
+    ).toBeVisible();
+    expect(within(justificationsList).getByText("Infraestrutura e Saneamento")).toBeVisible();
+    expect(
+      within(justificationsList).getByText("O Edital inclui obras de saneamento."),
+    ).toBeVisible();
+
+    await user.click(summary);
+    expect(details).not.toHaveAttribute("open");
+    expect(
+      within(firstRow!).getByText("O Edital trata de IA aplicada à gestão pública."),
+    ).not.toBeVisible();
+    expect(within(firstRow!).getByText("O Edital inclui obras de saneamento.")).not.toBeVisible();
+  });
+
+  it("exibe texto atenuado quando a justificativa está vazia ou em branco", async () => {
+    mockFetch({
+      notifications: [
+        {
+          id: 9,
+          edital_url: "https://oportunidades.sigepe.gov.br/oportunidades-portal/api/html/8801",
+          sent_at: "2026-12-02T10:00:00Z",
+          matched_interests: [
+            {
+              interest_id: 21,
+              title: "Dados Abertos",
+              status: "active",
+              justification: "",
+            },
+            {
+              interest_id: 22,
+              title: "Governo Digital",
+              status: "paused",
+              justification: "   ",
+            },
+          ],
+        },
+      ],
+      total: 1,
+      limit: 20,
+      offset: 0,
+    });
+    const user = userEvent.setup();
+
+    render(<SentNotificationsPanel />);
+
+    const row = (await screen.findByText("Edital #8801")).closest("tr");
+    expect(row).not.toBeNull();
+
+    const summary = within(row!).getByText("Ver justificativas (2)");
+    await user.click(summary);
+
+    const justificationsList = within(row!).getByRole("list", {
+      name: "Justificativas da Inteligência Artificial",
+    });
+    expect(within(justificationsList).getByText("Dados Abertos")).toBeVisible();
+    expect(within(justificationsList).getByText("Governo Digital")).toBeVisible();
+
+    const emptyFallbacks = within(justificationsList).getAllByText(
+      "Sem justificativa registrada.",
+    );
+    expect(emptyFallbacks).toHaveLength(2);
+    for (const fallback of emptyFallbacks) {
+      expect(fallback).toBeVisible();
+      expect(fallback).toHaveClass("muted-action");
+    }
+  });
+
+  it("funciona por teclado (Tab, Enter e Espaço) sem acionar ou navegar pelo link do Edital", async () => {
+    mockFetch({
+      notifications: [SAMPLE_NOTIFICATIONS[0]],
+      total: 1,
+      limit: 20,
+      offset: 0,
+    });
+    const user = userEvent.setup();
+
+    render(<SentNotificationsPanel />);
+
+    const editalLink = await screen.findByRole("link", { name: "Edital #7415" });
+    const row = editalLink.closest("tr");
+    expect(row).not.toBeNull();
+
+    const summary = within(row!).getByText("Ver justificativas (2)");
+    const details = summary.closest("details");
+    expect(details).not.toBeNull();
+
+    const editalClickSpy = vi.fn((event: Event) => event.preventDefault());
+    editalLink.addEventListener("click", editalClickSpy);
+    const initialHref = window.location.href;
+
+    await user.tab();
+    expect(editalLink).toHaveFocus();
+
+    await user.tab();
+    expect(summary).toHaveFocus();
+
+    await user.keyboard("{Enter}");
+    expect(details).toHaveAttribute("open");
+    expect(
+      within(row!).getByText("O Edital trata de IA aplicada à gestão pública."),
+    ).toBeVisible();
+
+    await user.keyboard(" ");
+    expect(details).not.toHaveAttribute("open");
+    expect(
+      within(row!).getByText("O Edital trata de IA aplicada à gestão pública."),
+    ).not.toBeVisible();
+
+    await user.click(summary);
+    expect(details).toHaveAttribute("open");
+    expect(editalClickSpy).not.toHaveBeenCalled();
+    expect(window.location.href).toBe(initialHref);
   });
 });

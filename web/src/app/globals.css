@@ -666,6 +666,66 @@ body {
   flex-wrap: wrap;
 }
 
+.matched-interests-cell {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 0.5rem;
+}
+
+.justifications-disclosure {
+  width: 100%;
+}
+
+.justifications-summary {
+  display: list-item;
+  list-style-position: inside;
+  width: fit-content;
+  min-height: 36px;
+  padding: 0.45rem 0.55rem;
+  border-radius: 6px;
+  font-size: 0.85rem;
+  font-weight: 600;
+  color: var(--primary);
+  cursor: pointer;
+  user-select: none;
+}
+
+.justifications-summary:hover {
+  color: var(--primary-hover);
+  background: var(--surface-subtle);
+}
+
+.justifications-list {
+  list-style: none;
+  margin-top: 0.5rem;
+  padding: 0.65rem 0.85rem;
+  border-left: 3px solid var(--border);
+  border-radius: 0 6px 6px 0;
+  background: var(--surface-subtle);
+  display: flex;
+  flex-direction: column;
+  gap: 0.65rem;
+}
+
+.justification-item {
+  display: flex;
+  flex-direction: column;
+  gap: 0.2rem;
+}
+
+.justification-interest-title {
+  font-size: 0.85rem;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.justification-text {
+  font-size: 0.88rem;
+  color: var(--text);
+  white-space: pre-wrap;
+}
+
 .pagination-bar {
   margin-top: 1rem;
   padding-top: 1rem;
