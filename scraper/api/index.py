@@ -1,10 +1,10 @@
 """
-cron_routes.py – Execução agendada do crawler Scrapy pelo Vercel Schedules.
+scraper/api/index.py – Projeto Vercel independente para execução agendada do Scrapy.
 
 A Vercel dispara um GET autenticado (`Authorization: Bearer <CRON_SECRET>`) no
-horário definido em ``vercel.json``. Como o crawl pode levar alguns minutos,
-o spider roda em um subprocesso com ``CLOSESPIDER_TIMEOUT`` e o restante do
-processo aguarda o término dentro do limite de duração da função.
+horário definido em ``scraper/vercel.json``. O spider `edital` roda em um
+subprocesso com ``CLOSESPIDER_TIMEOUT`` e se comunica com a API principal via
+``API_BASE_URL`` e ``API_SECRET_KEY``.
 """
 from __future__ import annotations
 
@@ -15,12 +15,14 @@ import subprocess
 import sys
 from pathlib import Path
 
-from fastapi import APIRouter, Header, HTTPException, status
+from fastapi import FastAPI, Header, HTTPException, status
 
-from .settings import get_cron_secret
-
-cron_router = APIRouter(prefix="/api/internal/cron", tags=["Interno - Cron"])
-logger = logging.getLogger("uvicorn.error")
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
+    handlers=[logging.StreamHandler(sys.stdout)],
+)
+logger = logging.getLogger("govoportunidades.scraper")
 
 # A função da Vercel tem 300s por padrão (Hobby) e até 800s no Pro, com Fluid
 # compute. O spider recebe um timeout menor e o subprocesso um limite adicional
@@ -37,10 +39,21 @@ DEFAULT_CONCURRENT_REQUESTS_PER_DOMAIN = 4
 DEFAULT_DOWNLOAD_DELAY = "0.5"
 DEFAULT_RELEVANCE_BATCH_SIZE = "10"
 
+app = FastAPI(
+    title="GovOportunidades – Scraper Cron",
+    version="1.0.0",
+    docs_url="/docs",
+    redoc_url=None,
+)
+
+
+def _get_cron_secret() -> str:
+    return os.getenv("CRON_SECRET", "").strip()
+
 
 def _verify_cron_secret(authorization: str | None) -> None:
     """Valida o header enviado automaticamente pela Vercel em tempo constante."""
-    expected = get_cron_secret()
+    expected = _get_cron_secret()
     if not expected:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
@@ -67,13 +80,13 @@ def _get_int_env(name: str, default: int, *, minimum: int, maximum: int) -> int:
     return max(minimum, min(value, maximum))
 
 
-def _resolve_project_root() -> Path:
-    """Localiza a raiz do projeto (onde ficam ``scrapy.cfg`` e o pacote do spider)."""
+def _resolve_scraper_root() -> Path:
+    """Localiza a raiz do projeto do scraper (onde ficam ``scrapy.cfg`` e ``govoportunidades``)."""
     cwd = Path.cwd()
     if (cwd / "scrapy.cfg").exists():
         return cwd
-    # api/app/cron_routes.py -> raiz do repositório
-    return Path(__file__).resolve().parents[2]
+    # scraper/api/index.py -> scraper/
+    return Path(__file__).resolve().parents[1]
 
 
 def _build_crawl_command(timeout_seconds: int) -> list[str]:
@@ -108,31 +121,18 @@ def _build_crawl_env() -> dict[str, str]:
     env = os.environ.copy()
     env.setdefault("SCRAPY_SETTINGS_MODULE", "govoportunidades.settings")
     env.setdefault("RELEVANCE_EVAL_BATCH_SIZE", DEFAULT_RELEVANCE_BATCH_SIZE)
-
-    # Na Vercel, o crawler chama a própria API. Quando API_BASE_URL não estiver
-    # configurada (ou apontar para localhost), usa a URL pública do deployment.
-    api_base_url = env.get("API_BASE_URL", "").strip()
-    if not api_base_url or "localhost" in api_base_url or "127.0.0.1" in api_base_url:
-        host = (
-            env.get("VERCEL_PROJECT_PRODUCTION_URL")
-            or env.get("VERCEL_URL")
-            or ""
-        ).strip()
-        if host:
-            env["API_BASE_URL"] = f"https://{host}"
     return env
 
 
-@cron_router.get(
-    "/scrape",
-    tags=["Interno - Cron"],
+@app.get("/api/health")
+def health():
+    """Verifica a disponibilidade do serviço de scraping."""
+    return {"status": "ok", "service": "scraper"}
+
+
+@app.get(
+    "/api/cron/scrape",
     summary="Executa o crawler Scrapy agendado pelo Vercel Schedules",
-    description=(
-        "Endpoint chamado pela Vercel no horário definido em `vercel.json`. "
-        "Requer o header `Authorization: Bearer <CRON_SECRET>` enviado "
-        "automaticamente pela Vercel. Executa o spider `edital` em um "
-        "subprocesso com timeout controlado."
-    ),
     responses={
         200: {"description": "Crawl executado (com ou sem itens coletados)."},
         403: {"description": "Segredo de cron inválido."},
@@ -156,20 +156,26 @@ def trigger_scrape(
         minimum=30,
         maximum=MAX_SCRAPE_TIMEOUT_SECONDS,
     )
-    project_root = _resolve_project_root()
+    scraper_root = _resolve_scraper_root()
     env = _build_crawl_env()
     command = _build_crawl_command(timeout_seconds)
+
+    if not env.get("API_BASE_URL", "").strip():
+        logger.warning(
+            "API_BASE_URL não configurada no projeto do scraper; "
+            "o pipeline usará o fallback padrão."
+        )
 
     logger.info(
         "Vercel Schedules: iniciando crawl do spider 'edital' (timeout=%ss) em %s.",
         timeout_seconds,
-        project_root,
+        scraper_root,
     )
 
     try:
         completed = subprocess.run(
             command,
-            cwd=project_root,
+            cwd=scraper_root,
             env=env,
             capture_output=True,
             text=True,

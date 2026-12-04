@@ -1,0 +1,29 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "version": 2,
+  "builds": [
+    {
+      "src": "api/index.py",
+      "use": "@vercel/python",
+      "config": {
+        "includeFiles": [
+          "govoportunidades/**",
+          "scrapy.cfg"
+        ]
+      }
+    }
+  ],
+  "routes": [
+    {
+      "src": "/(.*)",
+      "dest": "api/index.py"
+    }
+  ],
+  "schedules": {
+    "scrape-editais": {
+      "schedule": "0 13 * * *",
+      "path": "/api/cron/scrape",
+      "requestMethod": "GET"
+    }
+  }
+}

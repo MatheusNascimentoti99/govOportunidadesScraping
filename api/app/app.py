@@ -8,7 +8,6 @@ from fastapi.middleware.cors import CORSMiddleware
 from .admin_routes import admin_router
 from .auth import bootstrap_initial_admin
 from .auth_routes import auth_router
-from .cron_routes import cron_router
 from .interest_routes import interests_router
 from .internal_relevance_routes import internal_relevance_router
 from .models import get_db
@@ -67,10 +66,6 @@ tags_metadata = [
         "description": "Histórico das Notificações consolidadas já enviadas ao Usuário autenticado.",
     },
     {
-        "name": "Interno - Cron",
-        "description": "Endpoint acionado pelo Vercel Schedules para executar o crawler Scrapy.",
-    },
-    {
         "name": "Sistema",
         "description": "Monitoramento de integridade e disponibilidade da API.",
     },
@@ -110,6 +105,5 @@ app.include_router(interests_router)
 app.include_router(notifications_router)
 app.include_router(admin_router)
 app.include_router(internal_relevance_router)
-app.include_router(cron_router)
 app.include_router(router)
 

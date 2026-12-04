@@ -45,7 +45,8 @@ jobs:
         EDITAL_MAX_TEXT_LENGTH: ${{ vars.EDITAL_MAX_TEXT_LENGTH || '4000' }}
         RELEVANCE_EVAL_BATCH_SIZE: ${{ vars.RELEVANCE_EVAL_BATCH_SIZE || '5' }}
       run: |
-        scrapy crawl edital -O output.json -L INFO
+        cd scraper
+        scrapy crawl edital -O ../output.json -L INFO
     
     - name: Upload scraped data
       uses: actions/upload-artifact@v6

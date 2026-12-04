@@ -1,53 +1,75 @@
 """
-Testes HTTP do endpoint de cron do crawler – tests/test_cron_api.py
-===================================================================
-Valida a autenticação pelo header da Vercel e a execução do spider em
-subprocesso, sem depender de rede ou do Scrapy real.
+Testes HTTP do projeto independente do scraper – tests/test_cron_api.py
+========================================================================
+Valida que a rota de cron foi removida da API principal e que o projeto
+independente em ``scraper/`` autentica o header da Vercel e executa o
+spider em subprocesso, sem depender de rede ou do Scrapy real.
 """
 from __future__ import annotations
 
 import subprocess
 import sys
+from pathlib import Path
 from unittest.mock import patch
 
 import pytest
 from fastapi.testclient import TestClient
 
-CRON_PATH = "/api/internal/cron/scrape"
+from scraper.api.index import app as scraper_app
+
+CRON_PATH = "/api/cron/scrape"
+
+
+@pytest.fixture()
+def scraper_client() -> TestClient:
+    return TestClient(scraper_app)
+
+
+def test_main_api_does_not_expose_cron_route(client: TestClient):
+    resp = client.get("/api/internal/cron/scrape")
+    assert resp.status_code == 404
+
+
+def test_scraper_health(scraper_client: TestClient):
+    resp = scraper_client.get("/api/health")
+    assert resp.status_code == 200
+    assert resp.json() == {"status": "ok", "service": "scraper"}
 
 
 def test_cron_scrape_requires_configured_secret(
-    client: TestClient, monkeypatch: pytest.MonkeyPatch
+    scraper_client: TestClient, monkeypatch: pytest.MonkeyPatch
 ):
     monkeypatch.delenv("CRON_SECRET", raising=False)
 
-    resp = client.get(CRON_PATH, headers={"Authorization": "Bearer qualquer"})
+    resp = scraper_client.get(CRON_PATH, headers={"Authorization": "Bearer qualquer"})
 
     assert resp.status_code == 503
 
 
 def test_cron_scrape_rejects_missing_authorization(
-    client: TestClient, monkeypatch: pytest.MonkeyPatch
+    scraper_client: TestClient, monkeypatch: pytest.MonkeyPatch
 ):
     monkeypatch.setenv("CRON_SECRET", "segredo-de-teste")
 
-    resp = client.get(CRON_PATH)
+    resp = scraper_client.get(CRON_PATH)
 
     assert resp.status_code == 403
 
 
 def test_cron_scrape_rejects_wrong_secret(
-    client: TestClient, monkeypatch: pytest.MonkeyPatch
+    scraper_client: TestClient, monkeypatch: pytest.MonkeyPatch
 ):
     monkeypatch.setenv("CRON_SECRET", "segredo-de-teste")
 
-    resp = client.get(CRON_PATH, headers={"Authorization": "Bearer segredo-errado"})
+    resp = scraper_client.get(
+        CRON_PATH, headers={"Authorization": "Bearer segredo-errado"}
+    )
 
     assert resp.status_code == 403
 
 
 def test_cron_scrape_runs_spider_in_subprocess(
-    client: TestClient, monkeypatch: pytest.MonkeyPatch
+    scraper_client: TestClient, monkeypatch: pytest.MonkeyPatch
 ):
     monkeypatch.setenv("CRON_SECRET", "segredo-de-teste")
     monkeypatch.setenv("SCRAPE_TIMEOUT_SECONDS", "120")
@@ -55,8 +77,8 @@ def test_cron_scrape_runs_spider_in_subprocess(
         args=[], returncode=0, stdout="crawl ok", stderr=""
     )
 
-    with patch("api.app.cron_routes.subprocess.run", return_value=completed) as run:
-        resp = client.get(
+    with patch("scraper.api.index.subprocess.run", return_value=completed) as run:
+        resp = scraper_client.get(
             CRON_PATH, headers={"Authorization": "Bearer segredo-de-teste"}
         )
 
@@ -69,18 +91,19 @@ def test_cron_scrape_runs_spider_in_subprocess(
     assert command[4] == "edital"
     assert "CLOSESPIDER_TIMEOUT=120" in command
     assert kwargs["timeout"] == 150
+    assert Path(kwargs["cwd"]).name == "scraper"
 
 
 def test_cron_scrape_returns_500_when_spider_fails(
-    client: TestClient, monkeypatch: pytest.MonkeyPatch
+    scraper_client: TestClient, monkeypatch: pytest.MonkeyPatch
 ):
     monkeypatch.setenv("CRON_SECRET", "segredo-de-teste")
     completed = subprocess.CompletedProcess(
         args=[], returncode=1, stdout="", stderr="falha no crawl"
     )
 
-    with patch("api.app.cron_routes.subprocess.run", return_value=completed):
-        resp = client.get(
+    with patch("scraper.api.index.subprocess.run", return_value=completed):
+        resp = scraper_client.get(
             CRON_PATH, headers={"Authorization": "Bearer segredo-de-teste"}
         )
 
@@ -89,16 +112,16 @@ def test_cron_scrape_returns_500_when_spider_fails(
 
 
 def test_cron_scrape_returns_504_on_subprocess_timeout(
-    client: TestClient, monkeypatch: pytest.MonkeyPatch
+    scraper_client: TestClient, monkeypatch: pytest.MonkeyPatch
 ):
     monkeypatch.setenv("CRON_SECRET", "segredo-de-teste")
     monkeypatch.setenv("SCRAPE_TIMEOUT_SECONDS", "60")
 
     with patch(
-        "api.app.cron_routes.subprocess.run",
+        "scraper.api.index.subprocess.run",
         side_effect=subprocess.TimeoutExpired(cmd="scrapy", timeout=90),
     ):
-        resp = client.get(
+        resp = scraper_client.get(
             CRON_PATH, headers={"Authorization": "Bearer segredo-de-teste"}
         )
 

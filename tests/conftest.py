@@ -6,12 +6,18 @@ from __future__ import annotations
 from datetime import datetime, timedelta, timezone
 from email import message_from_string
 from email.header import decode_header
+from pathlib import Path
 import re
+import sys
 from typing import Any
 from unittest.mock import MagicMock, patch
 
 import pytest
 from fastapi.testclient import TestClient
+
+_SCRAPER_ROOT = str(Path(__file__).resolve().parents[1] / "scraper")
+if _SCRAPER_ROOT not in sys.path:
+    sys.path.insert(0, _SCRAPER_ROOT)
 
 
 def decode_sent_email(smtp_mock: MagicMock) -> tuple[str, list[str], str, str]:
