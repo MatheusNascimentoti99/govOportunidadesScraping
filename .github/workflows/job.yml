@@ -1,10 +1,9 @@
 name: Scrape Gov Oportunidades
 
 on:
-  schedule:
-    # Run once a day at 13:00 UTC (10:00 BRT)
-    - cron: '0 13 * * *'
-  workflow_dispatch:  # Permite execução manual
+  # O agendamento diário agora é feito pelo Vercel Cron (vercel.json).
+  # Mantido apenas para execução manual de contingência.
+  workflow_dispatch:
 
 jobs:
   scrape-editais:

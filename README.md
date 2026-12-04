@@ -30,7 +30,7 @@ O sistema opera de forma desacoplada entre a interface web Next.js, a API FastAP
 3. **Coleta de Editais**: O robô Scrapy acessa o portal do SIGEPE, baixa os PDFs e extrai o texto via `pdfplumber`.
 4. **Avaliação de Relevância em 2 Etapas**: O pipeline `RelevanceEvaluationPipeline` consulta os Interesses ativos e avaliações vigentes via API, executa a triagem rápida por termos localmente e delega o julgamento semântico em lotes à API interna — que é a única camada que interage com IA (com reaproveitamento por versão `updated_at` do Interesse).
 5. **Notificação Consolidada por E-mail**: O pipeline `ConsolidatedNotificationPipeline` agrupa os Interesses aprovados por `(Usuário, Edital)` e solicita à API o envio de um único e-mail consolidado com deduplicação em banco (`notifications`), justificativas da IA e link para o painel web (`FRONTEND_URL`).
-6. **Automação Contínua**: Execução periódica automatizada via **GitHub Actions** ou agendamento local via **Cron**.
+6. **Automação Contínua**: Execução diária pelo **Vercel Cron** (endpoint `GET /api/internal/cron/scrape`), com alternativa de agendamento local via **Cron**. Veja [`CRON.md`](CRON.md).
 
 ---
 
@@ -67,6 +67,12 @@ A documentação interativa completa com possibilidade de testes diretos pode se
 | `POST` | `/api/internal/relevance-evaluations/evaluate` | Executa em lote o julgamento semântico da Etapa 2 via cliente OpenAI-compatível e persiste os resultados válidos. |
 | `POST` | `/api/internal/notifications/send` | Valida Usuário aprovado, garante deduplicação por `(user_id, edital_url)` e envia e-mail consolidado. |
 
+### ⏰ Endpoint de Cron (Autenticação via `Authorization: Bearer`)
+
+| Método | Rota | Descrição |
+|---|---|---|
+| `GET` | `/api/internal/cron/scrape` | Acionado pelo Vercel Cron; executa o spider `edital` em subprocesso com timeout controlado. |
+
 ---
 
 ## 📁 Estrutura do Projeto
@@ -79,6 +85,7 @@ A documentação interativa completa com possibilidade de testes diretos pode se
 │   │   ├── app.py                        # Configuração do FastAPI, OpenAPI tags e CORS
 │   │   ├── auth.py                       # JWT, bcrypt e dependências de autenticação
 │   │   ├── auth_routes.py                # Cadastro, login, sessão e recuperação de senha
+│   │   ├── cron_routes.py                # Execução do spider pelo Vercel Cron
 │   │   ├── edital_summary_service.py     # Resumo de Edital via OpenRouter
 │   │   ├── email_service.py              # Envio de e-mails transacionais e notificações consolidadas
 │   │   ├── interest_routes.py            # CRUD e pausa/reativação de Interesses
@@ -105,10 +112,10 @@ A documentação interativa completa com possibilidade de testes diretos pode se
 ├── scripts/
 │   └── run_crawl.sh                      # Script de execução para cron com locks e logs
 ├── .github/workflows/
-│   └── job.yml                           # Execução automatizada diária via GitHub Actions
+│   └── job.yml                           # Execução manual de contingência do crawler
 ├── docker-compose.yml                    # PostgreSQL + API FastAPI para ambiente local
 ├── Dockerfile                            # Container Docker para a API e Scraper
-├── vercel.json                           # Configuração de build serverless para Vercel
+├── vercel.json                           # Build serverless e Vercel Cron do crawler
 ├── requirements.txt                      # Dependências Python
 └── README.md                             # Este arquivo
 ```
@@ -201,6 +208,8 @@ npm test
 | `FRONTEND_URL` | URL pública do painel web (CORS e links em e-mails) | `https://seu-painel.vercel.app` |
 | `API_BASE_URL` | URL base da API usada pelo crawler e pelo proxy Next.js (`web/`) | `https://gov-oportunidades-scraping.vercel.app` |
 | `API_SECRET_KEY` | Chave secreta compartilhada para rotas internas (`X-API-Key`) | `gerar_chave_secreta_forte` |
+| `CRON_SECRET` | *(API/Vercel)* Segredo do Vercel Cron, enviado como `Authorization: Bearer <CRON_SECRET>` | `gerar_segredo_de_cron_forte` |
+| `SCRAPE_TIMEOUT_SECONDS` | *(API/Vercel)* Tempo máximo do spider dentro da função da Vercel | `240` |
 | `EDITAL_MAX_TEXT_LENGTH` | *(Crawler)* Limite de caracteres do recorte de contexto do Edital enviado à API | `4000` |
 | `RELEVANCE_EVAL_BATCH_SIZE` | *(Crawler)* Quantidade de Interesses por lote na Etapa 2 | `5` |
 | `OPENROUTER_BASE_URL` | *(API)* Endpoint compatível com OpenAI usado pela API (padrão: OpenRouter) | `https://openrouter.ai/api/v1` |
@@ -235,6 +244,12 @@ O frontend em `web/` deve ser publicado como um **projeto separado na Vercel**, 
 No projeto da API FastAPI na Vercel, configure:
 - `FRONTEND_URL`: URL pública gerada para o projeto do frontend (ex.: `https://seu-painel.vercel.app`), usada para CORS e links nos e-mails enviados pelo sistema.
 - `COOKIE_SECURE`: deixe não definida (assume `true` automaticamente na Vercel) ou defina explicitamente como `true`.
+- `CRON_SECRET`: segredo do Vercel Cron (gere com `openssl rand -hex 32`). Sem ele, o cron diário responde `503`.
+- `SCRAPE_TIMEOUT_SECONDS`: opcional; tempo máximo do spider (padrão `240`).
+
+O agendamento diário do crawler está declarado em [`vercel.json`](vercel.json) e
+detalhado em [`CRON.md`](CRON.md). Confirme que a função da API tem **Fluid
+compute** habilitado e duração máxima de pelo menos `300s`.
 
 ### 3. Deploy opcional via Vercel CLI
 
