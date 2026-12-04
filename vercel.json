@@ -4,13 +4,7 @@
   "builds": [
     {
       "src": "api/index.py",
-      "use": "@vercel/python",
-      "config": {
-        "includeFiles": [
-          "govoportunidades/**",
-          "scrapy.cfg"
-        ]
-      }
+      "use": "@vercel/python"
     }
   ],
   "routes": [
@@ -18,12 +12,5 @@
       "src": "/(.*)",
       "dest": "api/index.py"
     }
-  ],
-  "schedules": {
-    "scrape-editais": {
-      "schedule": "0 13 * * *",
-      "path": "/api/internal/cron/scrape",
-      "requestMethod": "GET"
-    }
-  }
+  ]
 }

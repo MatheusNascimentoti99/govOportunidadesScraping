@@ -21,10 +21,6 @@ def get_api_secret_key() -> str:
     return os.getenv("API_SECRET_KEY", "")
 
 
-def get_cron_secret() -> str:
-    return os.getenv("CRON_SECRET", "").strip()
-
-
 def get_jwt_secret_key() -> str:
     return os.getenv("JWT_SECRET_KEY", "").strip()
 

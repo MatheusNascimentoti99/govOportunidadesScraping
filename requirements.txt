@@ -7,7 +7,10 @@ requests>=2.31.0
 itemadapter>=0.7.0
 
 # FastAPI & server (Vercel / local)
-fastapi>=0.111.0
+# Fixado <0.142: o telemetry nativo do FastAPI 0.142+ chama
+# opentelemetry._logs.get_logger com uma assinatura incompatível com o
+# OpenTelemetry do runtime da Vercel, causando 500 em todas as rotas.
+fastapi==0.141.1
 uvicorn[standard]>=0.29.0
 python-multipart>=0.0.9
 pydantic[email]>=2.0.0

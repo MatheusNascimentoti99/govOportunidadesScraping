@@ -39,6 +39,7 @@ fi
 echo "[$(date -Is)] Iniciando crawl → $FEED_URI" >> "$LOG_DIR/crawl.log"
 
 # ── Executar o crawl ──────────────────────────────────────────────
+cd "$PROJECT_DIR/scraper"
 "$SCRAPY_BIN" crawl "$SPIDER_NAME" \
   -s LOG_LEVEL=INFO \
   -O "$FEED_URI" \
