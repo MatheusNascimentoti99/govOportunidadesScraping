@@ -68,7 +68,7 @@ tags_metadata = [
     },
     {
         "name": "Interno - Cron",
-        "description": "Endpoint acionado pelo Vercel Cron para executar o crawler Scrapy.",
+        "description": "Endpoint acionado pelo Vercel Schedules para executar o crawler Scrapy.",
     },
     {
         "name": "Sistema",

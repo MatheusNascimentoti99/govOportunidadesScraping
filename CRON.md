@@ -1,13 +1,18 @@
 # Execução agendada do crawler
 
-O crawler Scrapy é executado diariamente pelo **Vercel Cron**, dentro da função
-da API. O agendamento fica em `vercel.json` e a Vercel chama o endpoint
+O crawler Scrapy é executado diariamente pelo **Vercel Schedules**, dentro da
+função da API. O agendamento fica em `vercel.json` e a Vercel chama o endpoint
 autenticado `GET /api/internal/cron/scrape`.
+
+> Os Schedules substituem os Cron Jobs legados. A migração não exigiu mudanças
+> no código da rota: o `path` continua recebendo a mesma requisição, com
+> `user-agent: vercel-cron/1.0`, o header `x-vercel-cron-schedule` e, quando
+> `CRON_SECRET` está definido, `Authorization: Bearer <CRON_SECRET>`.
 
 ## Como funciona
 
-1. A Vercel dispara `GET /api/internal/cron/scrape` no horário configurado em
-   `vercel.json` (sempre em UTC).
+1. A Vercel dispara `GET /api/internal/cron/scrape` na janela do horário
+   configurado em `vercel.json`.
 2. O endpoint valida o header `Authorization: Bearer <CRON_SECRET>` enviado
    automaticamente pela Vercel.
 3. O spider `edital` roda em um subprocesso com
@@ -18,15 +23,36 @@ autenticado `GET /api/internal/cron/scrape`.
 Configuração atual (`vercel.json`):
 
 ```json
-"crons": [
-  {
+"schedules": {
+  "scrape-editais": {
+    "schedule": "0 13 * * *",
     "path": "/api/internal/cron/scrape",
-    "schedule": "0 13 * * *"
+    "requestMethod": "GET"
   }
-]
+}
 ```
 
-`0 13 * * *` = todos os dias às 13:00 UTC (10:00 no horário de Brasília).
+`0 13 * * *` = todos os dias às 13:00 UTC (10:00 no horário de Brasília). Como
+os Schedules usam jitter, a execução começa dentro de uma janela curta após o
+horário agendado (15 minutos no Hobby; 1 minuto por padrão no Pro).
+
+## Fuso horário e jitter
+
+- O fuso padrão é **UTC**. Para usar outro fuso, adicione `timezone` com um nome
+  IANA e ajuste a expressão cron:
+
+  ```json
+  "scrape-editais": {
+    "schedule": "0 10 * * *",
+    "timezone": "America/Sao_Paulo",
+    "path": "/api/internal/cron/scrape",
+    "requestMethod": "GET"
+  }
+  ```
+
+- No Pro/Enterprise, `jitter` aceita de 1 a 15 minutos (padrão: 1). No Hobby, a
+  janela é sempre 15 minutos. O intervalo mínimo entre execuções precisa ser
+  maior ou igual ao jitter; como o crawl é diário, não há conflito.
 
 ## Variáveis de ambiente na Vercel
 
@@ -40,8 +66,8 @@ Configure no projeto da **API** (Production):
 | `API_SECRET_KEY` | Chave `X-API-Key` usada pelo crawler nas rotas internas. |
 
 > [!IMPORTANT]
-> Sem `CRON_SECRET` o endpoint responde `503` e o cron falha. O segredo precisa
-> estar definido **antes** do deploy que ativa o agendamento.
+> Sem `CRON_SECRET` o endpoint responde `503` e o schedule falha. O segredo
+> precisa estar definido **antes** do deploy que ativa o agendamento.
 
 ## Limite de duração
 
@@ -67,7 +93,24 @@ Ajustes:
 3. Se ainda assim faltar tempo, reduza `CONCURRENT_REQUESTS_PER_DOMAIN` para
    evitar throttling do portal ou avalie dividir o crawl em mais execuções.
 
-## Execução manual (diagnóstico)
+## Gerenciar o schedule
+
+No painel da Vercel, abra **Schedules** para ver o histórico de execuções,
+executar agora, habilitar/desabilitar ou pausar sem novo deploy. Pela CLI:
+
+```bash
+# Executa agora (diagnóstico)
+vercel schedules invoke scrape-editais
+
+# Desabilita / habilita sem redeploy
+vercel schedules disable scrape-editais
+vercel schedules enable scrape-editais
+```
+
+Schedules estáticos ficam **ativos em Production** e **inativos em Preview** por
+padrão. O agendamento só é criado quando o deploy se torna o deploy de produção.
+
+## Execução manual via HTTP (diagnóstico)
 
 ```bash
 curl -i \
