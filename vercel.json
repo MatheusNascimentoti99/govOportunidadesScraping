@@ -19,10 +19,11 @@
       "dest": "api/index.py"
     }
   ],
-  "crons": [
-    {
+  "schedules": {
+    "scrape-editais": {
+      "schedule": "0 13 * * *",
       "path": "/api/internal/cron/scrape",
-      "schedule": "0 13 * * *"
+      "requestMethod": "GET"
     }
-  ]
+  }
 }

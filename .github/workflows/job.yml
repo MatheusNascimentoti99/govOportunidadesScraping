@@ -1,7 +1,7 @@
 name: Scrape Gov Oportunidades
 
 on:
-  # O agendamento diário agora é feito pelo Vercel Cron (vercel.json).
+  # O agendamento diário agora é feito pelo Vercel Schedules (vercel.json).
   # Mantido apenas para execução manual de contingência.
   workflow_dispatch:
 

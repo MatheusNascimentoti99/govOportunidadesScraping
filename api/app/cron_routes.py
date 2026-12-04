@@ -1,5 +1,5 @@
 """
-cron_routes.py – Execução agendada do crawler Scrapy pelo Vercel Cron.
+cron_routes.py – Execução agendada do crawler Scrapy pelo Vercel Schedules.
 
 A Vercel dispara um GET autenticado (`Authorization: Bearer <CRON_SECRET>`) no
 horário definido em ``vercel.json``. Como o crawl pode levar alguns minutos,
@@ -126,7 +126,7 @@ def _build_crawl_env() -> dict[str, str]:
 @cron_router.get(
     "/scrape",
     tags=["Interno - Cron"],
-    summary="Executa o crawler Scrapy agendado pelo Vercel Cron",
+    summary="Executa o crawler Scrapy agendado pelo Vercel Schedules",
     description=(
         "Endpoint chamado pela Vercel no horário definido em `vercel.json`. "
         "Requer o header `Authorization: Bearer <CRON_SECRET>` enviado "
@@ -161,7 +161,7 @@ def trigger_scrape(
     command = _build_crawl_command(timeout_seconds)
 
     logger.info(
-        "Vercel Cron: iniciando crawl do spider 'edital' (timeout=%ss) em %s.",
+        "Vercel Schedules: iniciando crawl do spider 'edital' (timeout=%ss) em %s.",
         timeout_seconds,
         project_root,
     )
@@ -179,7 +179,7 @@ def trigger_scrape(
         )
     except subprocess.TimeoutExpired as exc:
         logger.error(
-            "Vercel Cron: crawl excedeu %ss e foi interrompido.",
+            "Vercel Schedules: crawl excedeu %ss e foi interrompido.",
             timeout_seconds + SUBPROCESS_GRACE_SECONDS,
         )
         raise HTTPException(
@@ -193,11 +193,11 @@ def trigger_scrape(
     stdout_tail = (completed.stdout or "")[-4000:]
     stderr_tail = (completed.stderr or "")[-4000:]
     logger.info(
-        "Vercel Cron: crawl finalizado com código %s.", completed.returncode
+        "Vercel Schedules: crawl finalizado com código %s.", completed.returncode
     )
 
     if completed.returncode != 0:
-        logger.error("Vercel Cron: stderr (final): %s", stderr_tail)
+        logger.error("Vercel Schedules: stderr (final): %s", stderr_tail)
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail={
